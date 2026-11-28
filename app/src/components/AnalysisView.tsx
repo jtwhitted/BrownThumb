@@ -67,17 +67,24 @@ export function AnalysisView({
         </Text>
       </View>
 
-      <View style={{ gap: 6 }}>
+      {analysis.userCorrected ? (
         <View style={styles.between}>
-          <Label>Confidence</Label>
-          <Text style={{ fontFamily: fonts.bodyStrong, fontSize: 13, color: colors.forest }}>
-            {Math.round(plant.confidence * 100)}%
-          </Text>
+          <Label>Identification</Label>
+          <Text style={{ fontFamily: fonts.bodyStrong, fontSize: 13, color: colors.forest }}>Chosen by you</Text>
         </View>
-        <View style={{ height: 3, backgroundColor: colors.rule }}>
-          <View style={{ height: 3, width: `${Math.round(plant.confidence * 100)}%`, backgroundColor: colors.forest }} />
+      ) : (
+        <View style={{ gap: 6 }}>
+          <View style={styles.between}>
+            <Label>Confidence</Label>
+            <Text style={{ fontFamily: fonts.bodyStrong, fontSize: 13, color: colors.forest }}>
+              {Math.round(plant.confidence * 100)}%
+            </Text>
+          </View>
+          <View style={{ height: 3, backgroundColor: colors.rule }}>
+            <View style={{ height: 3, width: `${Math.round(plant.confidence * 100)}%`, backgroundColor: colors.forest }} />
+          </View>
         </View>
-      </View>
+      )}
 
       <View style={styles.tags}>
         <Tag title={plant.difficulty === 'beginner' ? 'Beginner friendly' : plant.difficulty === 'intermediate' ? 'Some experience helps' : 'Challenging'} tone={plant.difficulty === 'beginner' ? 'good' : 'neutral'} />

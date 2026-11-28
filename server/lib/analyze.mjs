@@ -47,7 +47,8 @@ Respond with ONLY a JSON object, no markdown and no commentary, in exactly this 
     "observations": [ { "title": "string", "detail": "string" } ],   (at most 4)
     "plan": [ { "when": "today" | "this_week" | "ongoing", "title": "imperative, 2 to 6 words", "detail": "one or two sentences with exact how-to" } ],   (at most 8)
     "avoid": [ "string" ]
-  }
+  },
+  "alternatives": [ { "commonName": "string", "scientificName": "string" } ]   (always the 2 next most likely plants it could be instead, even if you are very sure, in case your first answer is wrong)
 }`;
 
 const HISTORY_RULES = `
@@ -106,6 +107,11 @@ function normalize(raw) {
       avoid: list(h.avoid, 5).map((a) => str(a, 300)).filter(Boolean),
     },
   };
+
+  const main = out.plant.scientificName.toLowerCase();
+  out.alternatives = list(raw.alternatives, 3)
+    .map((a) => ({ commonName: str(a?.commonName, 80), scientificName: str(a?.scientificName, 120) }))
+    .filter((a) => a.commonName && a.scientificName.toLowerCase() !== main);
 
   const c = raw.comparison;
   if (c && typeof c === 'object') {
@@ -167,7 +173,7 @@ export class UpstreamError extends Error {
   }
 }
 
-function buildParts(imageBase64, mediaType, history) {
+function buildParts(imageBase64, mediaType, history, assume) {
   const parts = [];
   if (history) {
     history.scans.forEach((sc, i) => {
@@ -181,6 +187,11 @@ function buildParts(imageBase64, mediaType, history) {
     parts.push({ text: `The new photograph, taken ${new Date().toDateString()}:` });
   }
   parts.push({ inlineData: { mimeType: mediaType, data: imageBase64 } });
+  if (assume) {
+    parts.push({
+      text: `The owner says this plant is a ${assume.commonName} (${assume.scientificName}). Treat that as the identification: give the health assessment and care plan for that plant, judging health from what is visible. If the photograph clearly cannot be that plant, say so plainly in the health summary. Return an empty "alternatives" list.`,
+    });
+  }
   parts.push({
     text: history
       ? 'Identify this plant, assess its health now, and compare it with the earlier scans.'
@@ -225,9 +236,9 @@ async function callGemini(parts, system) {
   return text;
 }
 
-export async function identify(imageBase64, mediaType, history) {
+export async function identify(imageBase64, mediaType, history, assume) {
   const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
-  const parts = buildParts(imageBase64, mediaType, history);
+  const parts = buildParts(imageBase64, mediaType, history, assume);
   let lastError;
   // One retry: a truncated or malformed answer is usually fixed by asking again.
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -235,6 +246,14 @@ export async function identify(imageBase64, mediaType, history) {
     try {
       const analysis = normalize(parseJson(text));
       if (!history) delete analysis.comparison;
+      if (assume && analysis.plant) {
+        // The owner's choice wins over whatever name the model echoes back.
+        analysis.plant.commonName = assume.commonName;
+        analysis.plant.scientificName = assume.scientificName;
+        analysis.plant.confidence = 1;
+        analysis.alternatives = [];
+        analysis.userCorrected = true;
+      }
       return analysis;
     } catch (err) {
       lastError = err;

@@ -11,7 +11,12 @@ export class IdentifyError extends Error {}
  * Sends one JPEG (base64) to our backend, which asks a vision model (Gemini) to identify and assess it.
  * Pass history for a re-scan so the assessment is compared with earlier scans.
  */
-export async function identifyPlant(imageBase64: string, history?: HistoryPayload): Promise<Analysis> {
+export async function identifyPlant(
+  imageBase64: string,
+  history?: HistoryPayload,
+  /** The plant the owner says this is. The advice is redone for it. */
+  assumePlant?: { commonName: string; scientificName: string },
+): Promise<Analysis> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}/api/identify`, {
@@ -20,7 +25,7 @@ export async function identifyPlant(imageBase64: string, history?: HistoryPayloa
         'Content-Type': 'application/json',
         ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
       },
-      body: JSON.stringify({ image: imageBase64, mediaType: 'image/jpeg', history }),
+      body: JSON.stringify({ image: imageBase64, mediaType: 'image/jpeg', history, assumePlant }),
     });
   } catch {
     throw new IdentifyError("We couldn't reach the plant service. Check your connection and try again.");
