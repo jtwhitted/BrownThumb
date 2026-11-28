@@ -14,26 +14,35 @@ Every scan is stored on the device with its photograph, the full report, and whi
 ## Layout
 
 - `app/` React Native (Expo, TypeScript). Camera, on-device SQLite storage, screens.
-- `server/` Small Node backend. Receives a photo, asks Google Gemini (vision) for a structured report, returns JSON. Holds the API key so it never ships in the app.
+- `server/` Small Node backend, run as Vercel functions (`api/`) or locally (`index.mjs`). Receives a photo, asks Google Gemini (vision) for a structured report, returns JSON. Holds the API key so it never ships in the app.
 
-## Run it
+## Deploy the server on Vercel
 
-Backend (needs Node 22.9 or newer, and a free Gemini key from https://aistudio.google.com/apikey):
+1. Import this repository in Vercel and set the project's **Root Directory** to `server`. Framework preset: Other. No build command.
+2. Add an environment variable **`GEMINI_API_KEY`** (a free key from https://aistudio.google.com/apikey) for Production and Preview, then redeploy.
+3. Visit `https://<your-project>.vercel.app/api/health`. It should show `"hasKey":true`.
+4. Optional: also add `GEMINI_MODEL` (if Google renames the default model) and `APP_TOKEN` (then set the same value as `EXPO_PUBLIC_API_TOKEN` in the app).
 
-```bash
-cd server
-cp .env.example .env   # then open .env and paste your key after GEMINI_API_KEY=
-npm start
-```
+## Run the app
 
-App (use a development build or Expo Go on a phone on the same network):
+Needs Node 22.9+ and the Expo Go app on your phone.
 
 ```bash
 cd app
 npm install
-cp .env.example .env   # set EXPO_PUBLIC_API_URL to your computer's LAN address
+cp .env.example .env   # set EXPO_PUBLIC_API_URL to your Vercel URL
 npx expo start
 ```
+
+## Run the server on your own computer instead
+
+```bash
+cd server
+cp .env.example .env   # paste your key after GEMINI_API_KEY=
+npm start
+```
+
+Then set `EXPO_PUBLIC_API_URL` in `app/.env` to `http://<your computer's LAN address>:8787`.
 
 ## Notes
 

@@ -12,7 +12,7 @@ export class IdentifyError extends Error {}
 export async function identifyPlant(imageBase64: string, history?: HistoryPayload): Promise<Analysis> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}/identify`, {
+    res = await fetch(`${API_URL}/api/identify`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
