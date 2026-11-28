@@ -3,23 +3,16 @@ import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'rea
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { IdentifyError, identifyPlant } from '../api';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import { Button, Label } from '../components/ui';
+import { buildHistory } from '../history';
+import { toBase64Jpeg } from '../image';
 
-/** Shrinks the photo so uploads are fast and cheap while keeping leaf detail visible. */
-async function prepare(uri: string): Promise<string> {
-  const ctx = ImageManipulator.manipulate(uri).resize({ width: 1280 });
-  const img = await ctx.renderAsync();
-  const out = await img.saveAsync({ format: SaveFormat.JPEG, compress: 0.8, base64: true });
-  if (!out.base64) throw new Error('Could not prepare the photograph.');
-  return out.base64;
-}
-
-export function ScanScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Scan'>) {
+export function ScanScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Scan'>) {
+  const plantId = route.params?.plantId;
   const [permission, requestPermission] = useCameraPermissions();
   const camera = useRef<CameraView>(null);
   const [busy, setBusy] = useState(false);
@@ -27,9 +20,10 @@ export function ScanScreen({ navigation }: NativeStackScreenProps<RootStackParam
   async function analyze(uri: string) {
     setBusy(true);
     try {
-      const base64 = await prepare(uri);
-      const analysis = await identifyPlant(base64);
-      navigation.replace('Result', { photoUri: uri, analysis });
+      const base64 = await toBase64Jpeg(uri, 1280);
+      const history = plantId ? await buildHistory(plantId) : undefined;
+      const analysis = await identifyPlant(base64, history);
+      navigation.replace('Result', { photoUri: uri, analysis, plantId });
     } catch (e) {
       Alert.alert('We could not read that photo', e instanceof IdentifyError ? e.message : 'Something went wrong. Please try again.');
     } finally {
@@ -72,7 +66,7 @@ export function ScanScreen({ navigation }: NativeStackScreenProps<RootStackParam
           <Pressable accessibilityRole="button" accessibilityLabel="Close camera" onPress={() => navigation.goBack()} style={styles.round}>
             <Text style={styles.roundText}>✕</Text>
           </Pressable>
-          <Text style={styles.heading}>Scan</Text>
+          <Text style={styles.heading}>{plantId ? 'Check-in' : 'Scan'}</Text>
           <View style={{ width: 44 }} />
         </View>
 
@@ -87,7 +81,11 @@ export function ScanScreen({ navigation }: NativeStackScreenProps<RootStackParam
 
         <View style={styles.tip}>
           <Label>For a better reading</Label>
-          <Text style={styles.tipText}>Stand close, use daylight, and include any yellow or spotted leaves. If you can see the soil, include that too.</Text>
+          <Text style={styles.tipText}>
+            {plantId
+              ? 'Photograph it from the same angle and in similar light as last time, so we can see what has changed.'
+              : 'Stand close, use daylight, and include any yellow or spotted leaves. If you can see the soil, include that too.'}
+          </Text>
         </View>
 
         <View style={styles.shutterRow}>
@@ -104,7 +102,7 @@ export function ScanScreen({ navigation }: NativeStackScreenProps<RootStackParam
       {busy ? (
         <View style={styles.busy}>
           <ActivityIndicator color={colors.cream} size="large" />
-          <Text style={styles.busyText}>Examining your plant…</Text>
+          <Text style={styles.busyText}>{plantId ? 'Comparing with earlier scans…' : 'Examining your plant…'}</Text>
         </View>
       ) : null}
     </View>

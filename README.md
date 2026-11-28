@@ -2,10 +2,14 @@
 
 A mobile app for people who are bad at gardening. Photograph a plant and Claude identifies it, assesses its health, and gives plain-English, step-by-step care advice. You can name each plant, and everything is saved on your device.
 
-## Status: phase 1
+## Status: phase 2
 
-Included: scan, identify, health assessment, name your plant, on-device garden.
-Not yet: scan history and re-scans that compare against past photos (the database already stores every scan), reminders, accounts and sync.
+Included: scan, identify, health assessment, name your plant, on-device garden, scan history, and re-scans that compare against past photos and advice.
+Not yet: reminders, accounts and sync.
+
+## How history works
+
+Every scan is stored on the device with its photograph, Claude's full report, and which advice steps you ticked off. When you re-scan a plant, the app sends the new photo plus the two most recent earlier photos (shrunk to 768px) and a text record of up to eight earlier scans. Claude then reports what changed, flags a new problem or a different plant, and updates the plan instead of repeating advice you've already followed.
 
 ## Layout
 

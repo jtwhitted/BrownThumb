@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, fonts } from '../theme';
 import type { Analysis, PlanStep } from '../types';
 import { Label, Plate, Tag } from './ui';
@@ -28,7 +28,24 @@ function Fact({ label, value }: { label: string; value: string }) {
 }
 
 /** Shows an identification and health assessment. Used on the result and plant screens. */
-export function AnalysisView({ analysis, photoUri, title }: { analysis: Analysis; photoUri?: string; title?: string }) {
+export function AnalysisView({
+  analysis,
+  photoUri,
+  title,
+  compact,
+  completed,
+  onToggleStep,
+}: {
+  analysis: Analysis;
+  photoUri?: string;
+  title?: string;
+  /** Skips the photo, name and care facts, leaving only the health assessment and plan. */
+  compact?: boolean;
+  /** Indexes of plan steps already done. */
+  completed?: number[];
+  /** When given, plan steps become tickable. */
+  onToggleStep?: (index: number) => void;
+}) {
   const { plant, health } = analysis;
   if (!plant || !health) return null;
   const status = STATUS_LABEL[health.status];
@@ -38,6 +55,8 @@ export function AnalysisView({ analysis, photoUri, title }: { analysis: Analysis
 
   return (
     <View style={{ gap: 22 }}>
+      {compact ? null : (
+        <>
       <Plate uri={photoUri} width="100%" height={220} />
 
       <View style={{ gap: 2 }}>
@@ -73,6 +92,9 @@ export function AnalysisView({ analysis, photoUri, title }: { analysis: Analysis
         <Fact label="Mature size" value={plant.matureSize} />
       </View>
 
+        </>
+      )}
+
       <View style={{ gap: 10 }}>
         <View style={{ borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.rule, paddingVertical: 14, gap: 8 }}>
           <View style={{ alignSelf: 'flex-start' }}>
@@ -102,20 +124,43 @@ export function AnalysisView({ analysis, photoUri, title }: { analysis: Analysis
         <View style={{ gap: 14 }}>
           <Text style={styles.h2}>Your plan</Text>
           {groups.map((g) => {
-            const steps = health.plan.filter((s) => s.when === g);
+            const steps = health.plan.map((step, index) => ({ step, index })).filter((x) => x.step.when === g);
             if (steps.length === 0) return null;
             return (
               <View key={g} style={{ gap: 12 }}>
                 <Label>{WHEN_LABEL[g]}</Label>
-                {steps.map((s) => (
-                  <View key={s.title} style={{ flexDirection: 'row', gap: 10 }}>
-                    <Text style={[styles.num, { width: 30 }]}>{ROMAN[n++] ?? `${n}.`}</Text>
-                    <Text style={[styles.body, { flex: 1 }]}>
+                {steps.map(({ step: s, index }) => {
+                  const done = completed?.includes(index) ?? false;
+                  const text = (
+                    <Text style={[styles.body, { flex: 1 }, done && { color: colors.muted, textDecorationLine: 'line-through' }]}>
                       <Text style={{ fontFamily: fonts.bodyStrong }}>{s.title} </Text>
                       {s.detail}
                     </Text>
-                  </View>
-                ))}
+                  );
+                  if (!onToggleStep) {
+                    return (
+                      <View key={index} style={{ flexDirection: 'row', gap: 10 }}>
+                        <Text style={[styles.num, { width: 30 }]}>{ROMAN[n++] ?? `${n}.`}</Text>
+                        {text}
+                      </View>
+                    );
+                  }
+                  return (
+                    <Pressable
+                      key={index}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: done }}
+                      accessibilityLabel={s.title}
+                      onPress={() => onToggleStep(index)}
+                      style={{ flexDirection: 'row', gap: 12, minHeight: 44 }}
+                    >
+                      <View style={[styles.box, done && { backgroundColor: colors.forest }]}>
+                        {done ? <Text style={{ color: colors.cream, fontSize: 13, lineHeight: 16 }}>✓</Text> : null}
+                      </View>
+                      {text}
+                    </Pressable>
+                  );
+                })}
               </View>
             );
           })}
@@ -151,5 +196,6 @@ const styles = StyleSheet.create({
   obs: { flexDirection: 'row', gap: 14, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.ruleSoft },
   obsTitle: { fontFamily: fonts.bodyStrong, fontSize: 15, color: colors.ink },
   num: { fontFamily: fonts.displayItalic, fontSize: 22, color: colors.brass, width: 20, lineHeight: 24 },
+  box: { width: 22, height: 22, borderWidth: 1.5, borderColor: colors.forest, borderRadius: 2, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
   avoid: { borderWidth: 1, borderColor: colors.oxblood, backgroundColor: colors.oxbloodTint, padding: 14, gap: 4 },
 });

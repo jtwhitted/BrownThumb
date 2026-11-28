@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { deletePlant, getPlant } from '../db';
+import { deletePlant, getPlant, setStepDone } from '../db';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import type { PlantRecord, ScanRecord } from '../types';
@@ -12,9 +13,11 @@ import { Button, Label } from '../components/ui';
 export function PlantScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Plant'>) {
   const [data, setData] = useState<{ plant: PlantRecord; scans: ScanRecord[] } | null | undefined>(undefined);
 
-  useEffect(() => {
-    getPlant(route.params.id).then(setData);
-  }, [route.params.id]);
+  useFocusEffect(
+    useCallback(() => {
+      getPlant(route.params.id).then(setData);
+    }, [route.params.id]),
+  );
 
   if (data === undefined) return <ActivityIndicator color={colors.forest} style={{ marginTop: 80 }} />;
   if (data === null || !data.scans[0]) {
@@ -28,8 +31,26 @@ export function PlantScreen({ navigation, route }: NativeStackScreenProps<RootSt
   const { plant, scans } = data;
   const latest = scans[0];
 
+  async function toggle(index: number) {
+    const done = !latest.completedSteps.includes(index);
+    // Update the screen first so the tick feels instant, then persist it.
+    setData((d) =>
+      d
+        ? {
+            ...d,
+            scans: d.scans.map((s) =>
+              s.id === latest.id
+                ? { ...s, completedSteps: done ? [...s.completedSteps, index] : s.completedSteps.filter((i) => i !== index) }
+                : s,
+            ),
+          }
+        : d,
+    );
+    await setStepDone(latest.id, index, done);
+  }
+
   function confirmDelete() {
-    Alert.alert(`Remove ${plant.name}?`, 'This deletes its photographs and notes from this device.', [
+    Alert.alert(`Remove ${plant.name}?`, 'This deletes its photographs and history from this device.', [
       { text: 'Keep it', style: 'cancel' },
       {
         text: 'Remove',
@@ -45,11 +66,23 @@ export function PlantScreen({ navigation, route }: NativeStackScreenProps<RootSt
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        <View style={{ gap: 4 }}>
-          <Label>{plant.location}</Label>
+        <Label>{plant.location}</Label>
+        <AnalysisView
+          analysis={latest.analysis}
+          photoUri={latest.photoUri}
+          title={plant.name}
+          completed={latest.completedSteps}
+          onToggleStep={toggle}
+        />
+        <View style={{ gap: 8, marginTop: 4 }}>
+          <Button title={`Scan ${plant.name} again`} onPress={() => navigation.navigate('Scan', { plantId: plant.id })} />
+          <Button
+            title={scans.length > 1 ? `View history · ${scans.length} scans` : 'View history'}
+            variant="outline"
+            onPress={() => navigation.navigate('History', { id: plant.id })}
+          />
+          <Button title="Remove from garden" variant="quiet" onPress={confirmDelete} />
         </View>
-        <AnalysisView analysis={latest.analysis} photoUri={latest.photoUri} title={plant.name} />
-        <Button title="Remove from garden" variant="quiet" onPress={confirmDelete} />
       </ScrollView>
     </SafeAreaView>
   );

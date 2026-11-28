@@ -28,6 +28,11 @@ function getDb(): Promise<SQLite.SQLiteDatabase> {
           created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS scans_by_plant ON scans(plant_id, created_at);
+        CREATE TABLE IF NOT EXISTS completed_steps (
+          scan_id INTEGER NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+          step_index INTEGER NOT NULL,
+          PRIMARY KEY (scan_id, step_index)
+        );
       `);
       return db;
     })();
@@ -72,11 +77,12 @@ const toPlant = (r: PlantRow): PlantRecord => ({
   createdAt: r.created_at,
 });
 
-const toScan = (r: ScanRow): ScanRecord => ({
+const toScan = (r: ScanRow, completedSteps: number[] = []): ScanRecord => ({
   id: r.id,
   plantId: r.plant_id,
   photoUri: r.photo_uri,
   analysis: JSON.parse(r.analysis_json) as Analysis,
+  completedSteps,
   createdAt: r.created_at,
 });
 
@@ -139,10 +145,39 @@ export async function getPlant(id: number): Promise<{ plant: PlantRecord; scans:
   const p = await db.getFirstAsync<PlantRow>('SELECT * FROM plants WHERE id = ?', id);
   if (!p) return null;
   const scans = await db.getAllAsync<ScanRow>(
-    'SELECT * FROM scans WHERE plant_id = ? ORDER BY created_at DESC',
+    'SELECT * FROM scans WHERE plant_id = ? ORDER BY created_at DESC, id DESC',
     id,
   );
-  return { plant: toPlant(p), scans: scans.map(toScan) };
+  const done = await db.getAllAsync<{ scan_id: number; step_index: number }>(
+    'SELECT c.scan_id, c.step_index FROM completed_steps c JOIN scans s ON s.id = c.scan_id WHERE s.plant_id = ?',
+    id,
+  );
+  const byScan = new Map<number, number[]>();
+  for (const d of done) byScan.set(d.scan_id, [...(byScan.get(d.scan_id) ?? []), d.step_index]);
+  return { plant: toPlant(p), scans: scans.map((r) => toScan(r, byScan.get(r.id) ?? [])) };
+}
+
+/** Adds a re-scan to an existing plant and returns the new scan's id. */
+export async function addScan(input: { plantId: number; photoUri: string; analysis: Analysis }): Promise<number> {
+  const db = await getDb();
+  const photoUri = persistPhoto(input.photoUri);
+  const res = await db.runAsync(
+    'INSERT INTO scans (plant_id, photo_uri, analysis_json, created_at) VALUES (?, ?, ?, ?)',
+    input.plantId,
+    photoUri,
+    JSON.stringify(input.analysis),
+    Date.now(),
+  );
+  return res.lastInsertRowId;
+}
+
+export async function setStepDone(scanId: number, stepIndex: number, done: boolean): Promise<void> {
+  const db = await getDb();
+  if (done) {
+    await db.runAsync('INSERT OR IGNORE INTO completed_steps (scan_id, step_index) VALUES (?, ?)', scanId, stepIndex);
+  } else {
+    await db.runAsync('DELETE FROM completed_steps WHERE scan_id = ? AND step_index = ?', scanId, stepIndex);
+  }
 }
 
 export async function deletePlant(id: number): Promise<void> {

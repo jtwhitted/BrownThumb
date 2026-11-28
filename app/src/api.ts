@@ -1,12 +1,15 @@
-import type { Analysis } from './types';
+import type { Analysis, HistoryPayload } from './types';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8787';
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? '';
 
 export class IdentifyError extends Error {}
 
-/** Sends one JPEG (base64) to our backend, which asks Claude to identify and assess it. */
-export async function identifyPlant(imageBase64: string): Promise<Analysis> {
+/**
+ * Sends one JPEG (base64) to our backend, which asks Claude to identify and assess it.
+ * Pass history for a re-scan so the assessment is compared with earlier scans.
+ */
+export async function identifyPlant(imageBase64: string, history?: HistoryPayload): Promise<Analysis> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}/identify`, {
@@ -15,7 +18,7 @@ export async function identifyPlant(imageBase64: string): Promise<Analysis> {
         'Content-Type': 'application/json',
         ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
       },
-      body: JSON.stringify({ image: imageBase64, mediaType: 'image/jpeg' }),
+      body: JSON.stringify({ image: imageBase64, mediaType: 'image/jpeg', history }),
     });
   } catch {
     throw new IdentifyError("We couldn't reach the plant service. Check your connection and try again.");

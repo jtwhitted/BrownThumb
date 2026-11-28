@@ -14,6 +14,7 @@ import { ScanScreen } from './src/screens/Scan';
 import { ResultScreen } from './src/screens/Result';
 import { NameScreen } from './src/screens/Name';
 import { PlantScreen } from './src/screens/Plant';
+import { HistoryScreen } from './src/screens/History';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -51,6 +52,7 @@ export default function App() {
           <Stack.Screen name="Result" component={ResultScreen} options={{ title: '' }} />
           <Stack.Screen name="Name" component={NameScreen} options={{ title: 'New to your garden' }} />
           <Stack.Screen name="Plant" component={PlantScreen} options={{ title: '' }} />
+          <Stack.Screen name="History" component={HistoryScreen} options={{ title: '' }} />
         </Stack.Navigator>
       </NavigationContainer>
     </SafeAreaProvider>
