@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Brown Thumb",
+    "slug": "brown-thumb",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.brownthumb.app"
+    },
+    "android": {
+      "package": "com.brownthumb.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#F7F3EA",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        { "cameraPermission": "Brown Thumb uses the camera to photograph your plants so we can identify them and check their health." }
+      ],
+      [
+        "expo-image-picker",
+        { "photosPermission": "Brown Thumb lets you choose an existing photo of a plant to identify." }
+      ]
+    ]
+  }
+}
