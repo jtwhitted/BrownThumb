@@ -1,6 +1,6 @@
 # Brown Thumb
 
-A mobile app for people who are bad at gardening. Photograph a plant and Claude identifies it, assesses its health, and gives plain-English, step-by-step care advice. You can name each plant, and everything is saved on your device.
+A mobile app for people who are bad at gardening. Photograph a plant and an AI vision model (Google Gemini) identifies it, assesses its health, and gives plain-English, step-by-step care advice. You can name each plant, and everything is saved on your device.
 
 ## Status: phase 2
 
@@ -9,21 +9,21 @@ Not yet: reminders, accounts and sync.
 
 ## How history works
 
-Every scan is stored on the device with its photograph, Claude's full report, and which advice steps you ticked off. When you re-scan a plant, the app sends the new photo plus the two most recent earlier photos (shrunk to 768px) and a text record of up to eight earlier scans. Claude then reports what changed, flags a new problem or a different plant, and updates the plan instead of repeating advice you've already followed.
+Every scan is stored on the device with its photograph, the full report, and which advice steps you ticked off. When you re-scan a plant, the app sends the new photo plus the two most recent earlier photos (shrunk to 768px) and a text record of up to eight earlier scans. The model then reports what changed, flags a new problem or a different plant, and updates the plan instead of repeating advice you've already followed.
 
 ## Layout
 
 - `app/` React Native (Expo, TypeScript). Camera, on-device SQLite storage, screens.
-- `server/` Small Node backend. Receives a photo, asks Claude (vision) for a structured report, returns JSON. Holds the API key so it never ships in the app.
+- `server/` Small Node backend. Receives a photo, asks Google Gemini (vision) for a structured report, returns JSON. Holds the API key so it never ships in the app.
 
 ## Run it
 
-Backend:
+Backend (needs Node 22.9 or newer, and a free Gemini key from https://aistudio.google.com/apikey):
 
 ```bash
 cd server
-npm install
-ANTHROPIC_API_KEY=sk-ant-... npm start
+cp .env.example .env   # then open .env and paste your key after GEMINI_API_KEY=
+npm start
 ```
 
 App (use a development build or Expo Go on a phone on the same network):
@@ -39,4 +39,5 @@ npx expo start
 
 - Photos are resized to 1280px wide before upload. Only the photo being analyzed leaves the device.
 - `EXPO_PUBLIC_*` values are bundled into the app, so `APP_TOKEN` is only a speed bump. Add real auth and rate limiting before any public release.
-- Model defaults to `claude-sonnet-5-5`; override with `CLAUDE_MODEL`.
+- The model defaults to `gemini-flash-latest`. If Google renames or retires it, the server prints the model IDs your key can use at startup; put one in `GEMINI_MODEL` in `server/.env`.
+- Gemini's free tier has daily request limits, and Google's terms for the free tier may allow it to use your data to improve its products. The app shows a friendly message when the daily limit is hit.

@@ -17,7 +17,7 @@ export function describeScan(scan: ScanRecord) {
 }
 
 /**
- * Builds what Claude needs to compare a new photo with the past: a text record of every
+ * Builds what the vision model needs to compare a new photo with the past: a text record of every
  * earlier scan (oldest first) plus small versions of the two most recent photographs.
  */
 export async function buildHistory(plantId: number): Promise<HistoryPayload | undefined> {

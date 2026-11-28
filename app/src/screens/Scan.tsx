@@ -50,7 +50,7 @@ export function ScanScreen({ navigation, route }: NativeStackScreenProps<RootSta
       <SafeAreaView style={[styles.dark, { padding: 28, justifyContent: 'center', gap: 16 }]}>
         <Text style={styles.permTitle}>We need your camera.</Text>
         <Text style={styles.permBody}>
-          Brown Thumb photographs your plant to identify it and judge its health. Photos stay on this device, apart from the one being analyzed.
+          Brown Thumb photographs your plant to identify it and judge its health. Photos are saved on this device. To analyze a plant, the new photo (and, for a re-scan, a couple of earlier ones) is sent to Google's Gemini.
         </Text>
         <Button title="Allow camera" onPress={requestPermission} />
         <Button title="Choose from library instead" variant="outline" onPress={pick} />

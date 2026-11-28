@@ -1,15 +1,10 @@
 {
   "name": "brown-thumb-server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node index.mjs"
+    "start": "node --env-file-if-exists=.env index.mjs"
   },
-  "engines": {
-    "node": ">=20"
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0"
-  }
+  "engines": { "node": ">=22.9" }
 }

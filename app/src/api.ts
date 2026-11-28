@@ -6,7 +6,7 @@ const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? '';
 export class IdentifyError extends Error {}
 
 /**
- * Sends one JPEG (base64) to our backend, which asks Claude to identify and assess it.
+ * Sends one JPEG (base64) to our backend, which asks a vision model (Gemini) to identify and assess it.
  * Pass history for a re-scan so the assessment is compared with earlier scans.
  */
 export async function identifyPlant(imageBase64: string, history?: HistoryPayload): Promise<Analysis> {
@@ -22,6 +22,9 @@ export async function identifyPlant(imageBase64: string, history?: HistoryPayloa
     });
   } catch {
     throw new IdentifyError("We couldn't reach the plant service. Check your connection and try again.");
+  }
+  if (res.status === 429) {
+    throw new IdentifyError("We've hit the free daily limit for plant scans. Please try again a little later.");
   }
   if (!res.ok) {
     throw new IdentifyError('The plant service had a problem. Please try again in a moment.');

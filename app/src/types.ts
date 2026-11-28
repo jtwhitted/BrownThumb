@@ -72,7 +72,7 @@ export type ScanRecord = {
   createdAt: number;
 };
 
-/** What the app sends along with a re-scan so Claude can compare with the past. */
+/** What the app sends along with a re-scan so the model can compare with the past. */
 export type HistoryPayload = {
   plantName: string;
   scans: {
