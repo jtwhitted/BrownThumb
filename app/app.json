@@ -23,12 +23,21 @@
     "plugins": [
       [
         "expo-camera",
-        { "cameraPermission": "Brown Thumb uses the camera to photograph your plants so we can identify them and check their health." }
+        {
+          "cameraPermission": "Brown Thumb uses the camera to photograph your plants so we can identify them and check their health."
+        }
       ],
       [
         "expo-image-picker",
-        { "photosPermission": "Brown Thumb lets you choose an existing photo of a plant to identify." }
+        {
+          "photosPermission": "Brown Thumb lets you choose an existing photo of a plant to identify."
+        }
       ]
-    ]
+    ],
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png"
+    }
   }
 }

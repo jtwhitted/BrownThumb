@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
@@ -8,6 +8,7 @@ import { IdentifyError, identifyPlant } from '../api';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import { Button, Label } from '../components/ui';
+import { notify } from '../dialogs';
 import { buildHistory } from '../history';
 import { toBase64Jpeg } from '../image';
 
@@ -25,7 +26,7 @@ export function ScanScreen({ navigation, route }: NativeStackScreenProps<RootSta
       const analysis = await identifyPlant(base64, history);
       navigation.replace('Result', { photoUri: uri, analysis, plantId });
     } catch (e) {
-      Alert.alert('We could not read that photo', e instanceof IdentifyError ? e.message : 'Something went wrong. Please try again.');
+      notify('We could not read that photo', e instanceof IdentifyError ? e.message : 'Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }

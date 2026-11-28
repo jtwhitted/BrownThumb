@@ -1,9 +1,10 @@
 import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { deletePlant, getPlant, setStepDone } from '../db';
+import { confirmAction } from '../dialogs';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import type { PlantRecord, ScanRecord } from '../types';
@@ -49,18 +50,17 @@ export function PlantScreen({ navigation, route }: NativeStackScreenProps<RootSt
     await setStepDone(latest.id, index, done);
   }
 
-  function confirmDelete() {
-    Alert.alert(`Remove ${plant.name}?`, 'This deletes its photographs and history from this device.', [
-      { text: 'Keep it', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: async () => {
-          await deletePlant(plant.id);
-          navigation.popToTop();
-        },
-      },
-    ]);
+  async function confirmDelete() {
+    const ok = await confirmAction({
+      title: `Remove ${plant.name}?`,
+      message: 'This deletes its photographs and history from this device.',
+      confirmLabel: 'Remove',
+      cancelLabel: 'Keep it',
+      destructive: true,
+    });
+    if (!ok) return;
+    await deletePlant(plant.id);
+    navigation.popToTop();
   }
 
   return (

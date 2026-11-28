@@ -1,5 +1,5 @@
 // Vercel function: POST /api/identify
-import { handleIdentify } from '../lib/handler.mjs';
+import { handleIdentify } from '../server/lib/handler.mjs';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'method not allowed' });

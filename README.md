@@ -13,28 +13,22 @@ Every scan is stored on the device with its photograph, the full report, and whi
 
 ## Layout
 
-- `app/` React Native (Expo, TypeScript). Camera, on-device SQLite storage, screens.
-- `server/` Small Node backend, run as Vercel functions (`api/`) or locally (`index.mjs`). Receives a photo, asks Google Gemini (vision) for a structured report, returns JSON. Holds the API key so it never ships in the app.
+- `app/` React Native (Expo, TypeScript). One codebase for the phone app and the web version. Native builds store data in SQLite; the web build uses IndexedDB (`db.web.ts`).
+- `server/lib/` The server logic: sends a photo to Google Gemini (vision) and returns a structured report. `server/index.mjs` runs it locally.
+- `api/` Vercel functions (`/api/identify`, `/api/health`) that wrap `server/lib/`. The API key lives here, never in the app.
+- `vercel.json` Builds the web app from `app/` and serves it with the functions, as a single Vercel project.
 
-## Deploy the server on Vercel
+## Deploy on Vercel (one project: the web app and the server together)
 
-1. Import this repository in Vercel and set the project's **Root Directory** to `server`. Framework preset: Other. No build command.
+1. Import this repository in Vercel. Leave **Root Directory** blank (the repo root). The build settings come from `vercel.json`, so leave Framework Preset as **Other** and don't override the commands.
 2. Add an environment variable **`GEMINI_API_KEY`** (a free key from https://aistudio.google.com/apikey) for Production and Preview, then redeploy.
 3. Visit `https://<your-project>.vercel.app/api/health`. It should show `"hasKey":true`.
-4. Optional: also add `GEMINI_MODEL` (if Google renames the default model) and `APP_TOKEN` (then set the same value as `EXPO_PUBLIC_API_TOKEN` in the app).
+4. Open `https://<your-project>.vercel.app` on your phone. On iPhone, open it in Safari, tap Share, then **Add to Home Screen**, so Safari keeps your plants.
+5. Optional: add `GEMINI_MODEL` (if Google renames the default model) and `APP_TOKEN` (then set the same value as `EXPO_PUBLIC_API_TOKEN` when building the app).
 
-## Run the app
+## Run it on your own computer instead
 
-Needs Node 22.9+ and the Expo Go app on your phone.
-
-```bash
-cd app
-npm install
-cp .env.example .env   # set EXPO_PUBLIC_API_URL to your Vercel URL
-npx expo start
-```
-
-## Run the server on your own computer instead
+Needs Node 22.9 or newer.
 
 ```bash
 cd server
@@ -42,11 +36,18 @@ cp .env.example .env   # paste your key after GEMINI_API_KEY=
 npm start
 ```
 
-Then set `EXPO_PUBLIC_API_URL` in `app/.env` to `http://<your computer's LAN address>:8787`.
+```bash
+cd app
+npm install
+cp .env.example .env   # set EXPO_PUBLIC_API_URL to http://<your computer's LAN address>:8787
+npx expo start         # press w for the web version, or scan the QR code with Expo Go
+```
 
 ## Notes
 
 - Photos are resized to 1280px wide before upload. Only the photo being analyzed leaves the device.
 - `EXPO_PUBLIC_*` values are bundled into the app, so `APP_TOKEN` is only a speed bump. Add real auth and rate limiting before any public release.
 - The model defaults to `gemini-flash-latest`. If Google renames or retires it, the server prints the model IDs your key can use at startup; put one in `GEMINI_MODEL` in `server/.env`.
+- The web version keeps your plants in the browser's storage on that device. Safari may clear it for sites you haven't opened in about a week unless the site is added to the Home Screen.
+- `app/assets/icon.png` is still Expo's placeholder icon; replace it before sharing the app.
 - Gemini's free tier has daily request limits, and Google's terms for the free tier may allow it to use your data to improve its products. The app shows a friendly message when the daily limit is hit.

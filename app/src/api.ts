@@ -1,6 +1,8 @@
+import { Platform } from 'react-native';
 import type { Analysis, HistoryPayload } from './types';
 
-const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8787';
+// In the browser the app and the server share one address, so a relative URL works.
+const API_URL = process.env.EXPO_PUBLIC_API_URL ?? (Platform.OS === 'web' ? '' : 'http://localhost:8787');
 const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? '';
 
 export class IdentifyError extends Error {}
