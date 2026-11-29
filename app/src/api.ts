@@ -7,6 +7,19 @@ const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? '';
 
 export class IdentifyError extends Error {}
 
+/** Plain-English reasons, so a failure says what actually went wrong. */
+function messageFor(status: number, code?: string): string {
+  if (code === 'quota' || status === 429) {
+    return "The plant service has hit Google's free usage limit for now. Please try again a little later.";
+  }
+  if (code === 'key') return "The plant service's Google key was rejected, so it can't look at photos. The app's owner needs to check the key.";
+  if (code === 'model') return "The AI model the plant service uses isn't available any more. The app's owner needs to pick a new one.";
+  if (status === 401) return "The app isn't allowed to use the plant service (the access token doesn't match).";
+  if (status === 413) return 'That photo was too large to send. Try again with a smaller one.';
+  if (status === 404) return "The plant service couldn't be found. The app may be out of date; close it and reopen.";
+  return `The plant service had a problem (error ${status}${code ? `, ${code}` : ''}). Please try again in a moment.`;
+}
+
 /**
  * Sends one JPEG (base64) to our backend, which asks a vision model (Gemini) to identify and assess it.
  * Pass history for a re-scan so the assessment is compared with earlier scans.
@@ -30,11 +43,12 @@ export async function identifyPlant(
   } catch {
     throw new IdentifyError("We couldn't reach the plant service. Check your connection and try again.");
   }
-  if (res.status === 429) {
-    throw new IdentifyError("We've hit the free daily limit for plant scans. Please try again a little later.");
-  }
   if (!res.ok) {
-    throw new IdentifyError('The plant service had a problem. Please try again in a moment.');
+    const code = await res
+      .json()
+      .then((b: { code?: string }) => b.code)
+      .catch(() => undefined);
+    throw new IdentifyError(messageFor(res.status, code));
   }
   return (await res.json()) as Analysis;
 }

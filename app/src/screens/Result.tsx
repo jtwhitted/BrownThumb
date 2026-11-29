@@ -12,7 +12,7 @@ import type { Analysis, Change, PlantRecord, ScanRecord } from '../types';
 import { AnalysisView } from '../components/AnalysisView';
 import { BeforeAfter } from '../components/BeforeAfter';
 import { formatDate } from '../components/Trend';
-import { Button, Label } from '../components/ui';
+import { Button, Label, Plate } from '../components/ui';
 
 const MARK: Record<Change['kind'], { glyph: string; bg: string; fg: string }> = {
   improved: { glyph: '✓', bg: colors.forest, fg: colors.cream },
@@ -69,6 +69,8 @@ export function ResultScreen({ navigation, route }: NativeStackScreenProps<RootS
         <ScrollView contentContainerStyle={styles.scroll}>
           <Text style={styles.title}>We couldn't find a plant.</Text>
           <Text style={styles.body}>{analysis.message ?? 'Try again with the plant filling more of the frame, in good light.'}</Text>
+          <Label color={colors.muted}>The photograph we looked at</Label>
+          <Plate uri={photoUri} width="100%" height={240} />
         </ScrollView>
         <View style={styles.footer}>
           <Button title="Try again" onPress={() => navigation.replace('Scan', { plantId })} />

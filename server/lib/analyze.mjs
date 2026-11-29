@@ -272,3 +272,23 @@ export async function listUsableModels() {
     .map((m) => String(m.name).replace(/^models\//, ''))
     .filter((id) => /flash|pro/.test(id));
 }
+
+/** Asks Gemini a trivial question so a problem with the key, model or quota is easy to see. */
+export async function selfTest() {
+  const base = { model: MODEL, hasKey: Boolean(API_KEY) };
+  if (!API_KEY) return { ok: false, ...base, problem: 'GEMINI_API_KEY is not set on the server.' };
+  try {
+    const reply = await callGemini([{ text: 'Reply with the single word: ok' }], 'You are a connection test.');
+    return { ok: true, ...base, reply: reply.slice(0, 40) };
+  } catch (err) {
+    const out = { ok: false, ...base, problem: err instanceof UpstreamError ? err.kind : 'failed', detail: String(err.message).slice(0, 400) };
+    if (err instanceof UpstreamError && err.kind === 'model') {
+      try {
+        out.modelsYourKeyCanUse = await listUsableModels();
+      } catch {
+        // The list is a convenience; the main problem is already reported.
+      }
+    }
+    return out;
+  }
+}
