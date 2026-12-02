@@ -13,7 +13,7 @@
     "android": {
       "package": "com.brownthumb.app",
       "adaptiveIcon": {
-        "backgroundColor": "#F7F3EA",
+        "backgroundColor": "#24402E",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"

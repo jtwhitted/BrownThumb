@@ -1,41 +1,29 @@
-import React, { useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { IdentifyError, identifyPlant } from '../api';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import { Button, Label } from '../components/ui';
 import { notify } from '../dialogs';
-import { buildHistory } from '../history';
-import { toBase64Jpeg } from '../image';
+import { useAnalyze } from '../useAnalyze';
 
 export function ScanScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Scan'>) {
   const plantId = route.params?.plantId;
   const [permission, requestPermission] = useCameraPermissions();
   const camera = useRef<CameraView>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function analyze(uri: string) {
-    setBusy(true);
-    try {
-      const base64 = await toBase64Jpeg(uri, 1280);
-      const history = plantId ? await buildHistory(plantId) : undefined;
-      const analysis = await identifyPlant(base64, history);
-      navigation.replace('Result', { photoUri: uri, analysis, plantId });
-    } catch (e) {
-      notify('We could not read that photo', e instanceof IdentifyError ? e.message : 'Something went wrong. Please try again.');
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { busy, analyze } = useAnalyze(navigation, plantId);
 
   async function snap() {
     if (busy || !camera.current) return;
-    const photo = await camera.current.takePictureAsync({ quality: 0.9, skipProcessing: false });
-    if (photo?.uri) await analyze(photo.uri);
+    try {
+      const photo = await camera.current.takePictureAsync({ quality: 0.9, skipProcessing: false });
+      if (photo?.uri) await analyze(photo.uri);
+    } catch {
+      notify('We could not take that photo', 'Please try again.');
+    }
   }
 
   async function pick() {
