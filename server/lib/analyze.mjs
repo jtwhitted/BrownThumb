@@ -1,3 +1,5 @@
+import { deflateSync } from 'node:zlib';
+
 // Core logic: asks Google's Gemini vision model to identify and assess a plant photo (plus
 // history, for re-scans). Shared by the local server (index.mjs) and the Vercel functions (api/).
 // The API key lives on the server, never in the mobile app.
@@ -205,39 +207,65 @@ function buildParts(imageBase64, mediaType, history, assume) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Vercel stops a function after 60 seconds, so give up a little earlier and say why.
+const DEADLINE_MS = Number(process.env.GEMINI_DEADLINE_MS ?? 52_000);
+
+// Newer Gemini models "think" before answering, which can take a minute. Plant identification
+// doesn't need that, so ask for little or none. Which setting a model accepts differs by model,
+// so try them in order and remember the first that works.
+const THINKING_VARIANTS = [{ thinkingBudget: 0 }, { thinkingLevel: 'low' }, null];
+let thinkingIndex = 0;
+
+/** Timing and token details of the most recent successful call, for logs and the self-test. */
+export const lastRun = { ms: 0, usage: null, variant: null, finishReason: null };
+
 /** One request to Gemini. Retries briefly on overload or network trouble, which are usually temporary. */
-async function callGemini(parts, system) {
+async function callGemini(parts, system, startedAt = Date.now()) {
   if (!API_KEY) throw new UpstreamError('key', 0, 'GEMINI_API_KEY is not set on the server');
-  const body = JSON.stringify({
-    systemInstruction: { parts: [{ text: system }] },
-    contents: [{ role: 'user', parts }],
-    generationConfig: {
-      responseMimeType: 'application/json',
-      temperature: 0.4,
-      // Newer Gemini models spend part of this budget on internal reasoning, so keep it generous.
-      maxOutputTokens: 16384,
-    },
-  });
+  const makeBody = (thinking) =>
+    JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        temperature: 0.4,
+        maxOutputTokens: 16384,
+        ...(thinking ? { thinkingConfig: thinking } : {}),
+      },
+    });
+  const seconds = () => Math.round((Date.now() - startedAt) / 1000);
 
   let res;
+  let retries = 0;
   const delays = [700, 2000];
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
+    const remaining = DEADLINE_MS - (Date.now() - startedAt);
+    if (remaining < 4000) throw new UpstreamError('failed', 0, `Gemini was too slow, so we gave up after ${seconds()} seconds`);
     try {
       res = await fetch(`${BASE_URL}/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': API_KEY },
-        body,
+        body: makeBody(THINKING_VARIANTS[thinkingIndex]),
+        signal: AbortSignal.timeout(remaining),
       });
     } catch (err) {
-      if (attempt < delays.length) {
-        await sleep(delays[attempt]);
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new UpstreamError('failed', 0, `Gemini took too long to answer (more than ${seconds()} seconds)`);
+      }
+      if (retries < delays.length) {
+        await sleep(delays[retries++]);
         continue;
       }
       throw new UpstreamError('failed', 0, `Could not reach Gemini: ${err.message}`);
     }
-    if (res.status >= 500 && attempt < delays.length) {
+    // This model doesn't accept that thinking setting: try the next one.
+    if (res.status === 400 && thinkingIndex < THINKING_VARIANTS.length - 1 && /think/i.test(await res.clone().text())) {
+      thinkingIndex++;
+      continue;
+    }
+    if (res.status >= 500 && retries < delays.length) {
       console.warn(`Gemini returned ${res.status}; retrying.`);
-      await sleep(delays[attempt]);
+      await sleep(delays[retries++]);
       continue;
     }
     break;
@@ -254,6 +282,14 @@ async function callGemini(parts, system) {
 
   const data = await res.json();
   const finishReason = data.candidates?.[0]?.finishReason ?? 'unknown';
+  Object.assign(lastRun, {
+    ms: Date.now() - startedAt,
+    usage: data.usageMetadata ?? null,
+    variant: JSON.stringify(THINKING_VARIANTS[thinkingIndex]),
+    finishReason,
+  });
+  console.log(`Gemini answered in ${lastRun.ms}ms (thinking ${lastRun.variant}, finish ${finishReason}, usage ${JSON.stringify(lastRun.usage)})`);
+
   if (data.promptFeedback?.blockReason) {
     return { text: JSON.stringify({ isPlant: false, message: "That photo couldn't be analyzed. Please try a different one." }), finishReason };
   }
@@ -268,10 +304,11 @@ async function callGemini(parts, system) {
 export async function identify(imageBase64, mediaType, history, assume) {
   const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
   const parts = buildParts(imageBase64, mediaType, history, assume);
+  const startedAt = Date.now();
   let lastError;
   // One retry: a truncated or malformed answer is usually fixed by asking again.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { text, finishReason } = await callGemini(parts, system);
+    const { text, finishReason } = await callGemini(parts, system, startedAt);
     try {
       const analysis = normalize(parseJson(text));
       if (!history) delete analysis.comparison;
@@ -302,15 +339,67 @@ export async function listUsableModels() {
     .filter((id) => /flash|pro/.test(id));
 }
 
-/** Asks Gemini a trivial question so a problem with the key, model or quota is easy to see. */
-export async function selfTest() {
+/** A plain green PNG, so the self-test can exercise the photo path without needing a real photo. */
+function tinyPng(size = 96) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc(body), body.length + 4);
+    return out;
+  };
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: size }, () => [46, 125, 50]).flat())]);
+  const raw = Buffer.concat(Array.from({ length: size }, () => row));
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64');
+}
+
+/**
+ * Asks Gemini a trivial question so a problem with the key, model or quota is easy to see.
+ * With withImage, it runs the real photo pipeline on a test image and reports how long it took.
+ */
+export async function selfTest({ withImage = false } = {}) {
   const base = { model: MODEL, hasKey: Boolean(API_KEY) };
   if (!API_KEY) return { ok: false, ...base, problem: 'GEMINI_API_KEY is not set on the server.' };
+  const started = Date.now();
+  const secs = () => Math.round((Date.now() - started) / 100) / 10;
   try {
+    if (withImage) {
+      const analysis = await identify(tinyPng(), 'image/png', null, null);
+      return {
+        ok: true,
+        ...base,
+        test: 'photo',
+        seconds: secs(),
+        answered: analysis.isPlant ? 'a plant' : 'no plant (expected: the test image is a green square)',
+        thinkingSetting: lastRun.variant,
+        finishReason: lastRun.finishReason,
+        tokens: lastRun.usage,
+      };
+    }
     const { text } = await callGemini([{ text: 'Reply with the single word: ok' }], 'You are a connection test.');
-    return { ok: true, ...base, reply: text.slice(0, 40) };
+    return { ok: true, ...base, test: 'text', seconds: secs(), reply: text.slice(0, 40), thinkingSetting: lastRun.variant };
   } catch (err) {
-    const out = { ok: false, ...base, problem: err instanceof UpstreamError ? err.kind : 'failed', detail: String(err.message).slice(0, 400) };
+    const out = { ok: false, ...base, seconds: secs(), problem: err instanceof UpstreamError ? err.kind : 'failed', detail: String(err.message).slice(0, 400) };
     if (err instanceof UpstreamError && err.kind === 'model') {
       try {
         out.modelsYourKeyCanUse = await listUsableModels();
