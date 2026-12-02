@@ -32,9 +32,9 @@ export async function handleIdentify({ authorization, body }) {
       console.error(`Gemini problem: ${err.message}`);
       if (err.kind === 'model') console.error(`Model "${config.model}" was not found. Set GEMINI_MODEL to a model ID your key can use.`);
       if (err.kind === 'key') console.error('Gemini rejected the API key, or none is set. Check GEMINI_API_KEY.');
-      return { status: err.kind === 'quota' ? 429 : 502, json: { error: 'identification failed', code: err.kind } };
+      return { status: err.kind === 'quota' ? 429 : 502, json: { error: 'identification failed', code: err.kind, detail: err.detail } };
     }
     console.error(err);
-    return { status: 502, json: { error: 'identification failed', code: 'failed' } };
+    return { status: 502, json: { error: 'identification failed', code: 'failed', detail: String(err?.message ?? err).slice(0, 200) } };
   }
 }

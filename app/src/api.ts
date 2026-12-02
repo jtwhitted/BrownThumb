@@ -8,7 +8,7 @@ const API_TOKEN = process.env.EXPO_PUBLIC_API_TOKEN ?? '';
 export class IdentifyError extends Error {}
 
 /** Plain-English reasons, so a failure says what actually went wrong. */
-function messageFor(status: number, code?: string): string {
+function messageFor(status: number, code?: string, detail?: string): string {
   if (code === 'quota' || status === 429) {
     return "The plant service has hit Google's free usage limit for now. Please try again a little later.";
   }
@@ -17,7 +17,7 @@ function messageFor(status: number, code?: string): string {
   if (status === 401) return "The app isn't allowed to use the plant service (the access token doesn't match).";
   if (status === 413) return 'That photo was too large to send. Try again with a smaller one.';
   if (status === 404) return "The plant service couldn't be found. The app may be out of date; close it and reopen.";
-  return `The plant service had a problem (error ${status}${code ? `, ${code}` : ''}). Please try again in a moment.`;
+  return `The plant service had a problem (error ${status}${code ? `, ${code}` : ''}).${detail ? `\n\nDetails: ${detail.slice(0, 220)}` : ''}\n\nPlease try again in a moment.`;
 }
 
 /**
@@ -44,11 +44,11 @@ export async function identifyPlant(
     throw new IdentifyError("We couldn't reach the plant service. Check your connection and try again.");
   }
   if (!res.ok) {
-    const code = await res
+    const info = await res
       .json()
-      .then((b: { code?: string }) => b.code)
-      .catch(() => undefined);
-    throw new IdentifyError(messageFor(res.status, code));
+      .then((b: { code?: string; detail?: string }) => b)
+      .catch(() => ({}) as { code?: string; detail?: string });
+    throw new IdentifyError(messageFor(res.status, info.code, info.detail));
   }
   return (await res.json()) as Analysis;
 }

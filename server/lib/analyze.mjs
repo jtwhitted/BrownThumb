@@ -67,6 +67,7 @@ const oneOf = (v, allowed, fallback) => (allowed.includes(v) ? v : fallback);
 
 /** Turns whatever the model returned into exactly the shape the app expects, or throws. */
 function normalize(raw) {
+  if (Array.isArray(raw)) raw = raw[0]; // some models wrap the report in a one-item list
   if (!raw || typeof raw !== 'object') throw new Error('Model returned something that is not an object.');
   if (raw.isPlant === false) {
     return { isPlant: false, message: str(raw.message) || "We couldn't make out a plant in that photo." };
@@ -167,9 +168,11 @@ export function cleanHistory(raw) {
 
 export class UpstreamError extends Error {
   constructor(kind, status, detail) {
-    super(`${kind} (${status}): ${detail}`);
+    const safe = String(detail ?? '').split(API_KEY || '\u0000').join('[key]').replace(/\s+/g, ' ').slice(0, 300);
+    super(`${kind} (${status}): ${safe}`);
     this.kind = kind; // 'quota' | 'key' | 'model' | 'failed'
     this.status = status;
+    this.detail = safe; // safe to show to the app: never contains the API key
   }
 }
 
@@ -200,40 +203,66 @@ function buildParts(imageBase64, mediaType, history, assume) {
   return parts;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** One request to Gemini. Retries briefly on overload or network trouble, which are usually temporary. */
 async function callGemini(parts, system) {
   if (!API_KEY) throw new UpstreamError('key', 0, 'GEMINI_API_KEY is not set on the server');
-  const res = await fetch(`${BASE_URL}/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': API_KEY },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.4,
-        // Newer Gemini models spend part of this budget on internal reasoning, so keep it generous.
-        maxOutputTokens: 8192,
-      },
-    }),
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.4,
+      // Newer Gemini models spend part of this budget on internal reasoning, so keep it generous.
+      maxOutputTokens: 16384,
+    },
   });
 
+  let res;
+  const delays = [700, 2000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(`${BASE_URL}/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': API_KEY },
+        body,
+      });
+    } catch (err) {
+      if (attempt < delays.length) {
+        await sleep(delays[attempt]);
+        continue;
+      }
+      throw new UpstreamError('failed', 0, `Could not reach Gemini: ${err.message}`);
+    }
+    if (res.status >= 500 && attempt < delays.length) {
+      console.warn(`Gemini returned ${res.status}; retrying.`);
+      await sleep(delays[attempt]);
+      continue;
+    }
+    break;
+  }
+
   if (!res.ok) {
-    const detail = (await res.text()).slice(0, 300);
+    const detail = (await res.text()).slice(0, 400);
     if (res.status === 429) throw new UpstreamError('quota', 429, detail);
     if (res.status === 404) throw new UpstreamError('model', 404, detail);
     if (res.status === 400 && /api key/i.test(detail)) throw new UpstreamError('key', 400, detail);
     if (res.status === 401 || res.status === 403) throw new UpstreamError('key', res.status, detail);
-    throw new UpstreamError('failed', res.status, detail);
+    throw new UpstreamError('failed', res.status, `Gemini said: ${detail}`);
   }
 
   const data = await res.json();
-  if (data.promptFeedback?.blockReason) return JSON.stringify({ isPlant: false, message: "That photo couldn't be analyzed. Please try a different one." });
+  const finishReason = data.candidates?.[0]?.finishReason ?? 'unknown';
+  if (data.promptFeedback?.blockReason) {
+    return { text: JSON.stringify({ isPlant: false, message: "That photo couldn't be analyzed. Please try a different one." }), finishReason };
+  }
   const text = (data.candidates?.[0]?.content?.parts ?? [])
     .filter((p) => typeof p.text === 'string' && !p.thought)
     .map((p) => p.text)
     .join('');
-  if (!text) throw new UpstreamError('failed', 200, `No text in response (finishReason: ${data.candidates?.[0]?.finishReason ?? 'unknown'})`);
-  return text;
+  if (!text) throw new UpstreamError('failed', 200, `Gemini sent back no answer (finishReason: ${finishReason})`);
+  return { text, finishReason };
 }
 
 export async function identify(imageBase64, mediaType, history, assume) {
@@ -242,7 +271,7 @@ export async function identify(imageBase64, mediaType, history, assume) {
   let lastError;
   // One retry: a truncated or malformed answer is usually fixed by asking again.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const text = await callGemini(parts, system);
+    const { text, finishReason } = await callGemini(parts, system);
     try {
       const analysis = normalize(parseJson(text));
       if (!history) delete analysis.comparison;
@@ -256,11 +285,11 @@ export async function identify(imageBase64, mediaType, history, assume) {
       }
       return analysis;
     } catch (err) {
-      lastError = err;
-      console.warn(`Attempt ${attempt + 1}: could not use the model's answer (${err.message}).`);
+      lastError = new Error(`${err.message} (finishReason: ${finishReason}; started with: ${text.slice(0, 120)})`);
+      console.warn(`Attempt ${attempt + 1}: could not use the model's answer: ${lastError.message}`);
     }
   }
-  throw new UpstreamError('failed', 200, `Unusable answer: ${lastError?.message}`);
+  throw new UpstreamError('failed', 200, `Gemini's answer could not be used: ${lastError?.message}`);
 }
 
 export async function listUsableModels() {
@@ -278,8 +307,8 @@ export async function selfTest() {
   const base = { model: MODEL, hasKey: Boolean(API_KEY) };
   if (!API_KEY) return { ok: false, ...base, problem: 'GEMINI_API_KEY is not set on the server.' };
   try {
-    const reply = await callGemini([{ text: 'Reply with the single word: ok' }], 'You are a connection test.');
-    return { ok: true, ...base, reply: reply.slice(0, 40) };
+    const { text } = await callGemini([{ text: 'Reply with the single word: ok' }], 'You are a connection test.');
+    return { ok: true, ...base, reply: text.slice(0, 40) };
   } catch (err) {
     const out = { ok: false, ...base, problem: err instanceof UpstreamError ? err.kind : 'failed', detail: String(err.message).slice(0, 400) };
     if (err instanceof UpstreamError && err.kind === 'model') {
