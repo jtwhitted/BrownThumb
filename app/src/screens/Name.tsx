@@ -1,14 +1,24 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { createPlantWithScan } from '../db';
+import { createPlantWithScan, listPlants } from '../db';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import type { PlantRecord } from '../types';
 import { Button, Chip, Label, Plate } from '../components/ui';
 
-const SUGGESTIONS = ['Monty', 'Hortense', 'Delilah', 'Fernando', 'Mona', 'Percy', 'Clementine', 'Basil'];
+// Used only when the model sends no ideas of its own.
+const FALLBACK_NAMES = ['Monty', 'Hortense', 'Delilah', 'Fernando', 'Mona', 'Percy', 'Clementine', 'Gus', 'Olive', 'Winston'];
+
+function shuffled<T>(items: T[]): T[] {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j]!, a[i]!];
+  }
+  return a;
+}
 const LOCATIONS = ['Living room', 'Bedroom', 'Kitchen', 'Office', 'Outdoors'];
 const DRAINAGE: { key: PlantRecord['drainage']; label: string }[] = [
   { key: 'yes', label: 'Yes' },
@@ -18,7 +28,21 @@ const DRAINAGE: { key: PlantRecord['drainage']; label: string }[] = [
 
 export function NameScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Name'>) {
   const { analysis, photoUri } = route.params;
-  const [name, setName] = useState(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)] ?? 'Monty');
+  const [name, setName] = useState('');
+  const [taken, setTaken] = useState<string[] | null>(null);
+
+  // Don't suggest a name that another plant in the garden already has.
+  useEffect(() => {
+    listPlants().then((plants) => setTaken(plants.map((p) => p.name.toLowerCase())));
+  }, []);
+
+  const ideas = useMemo(() => {
+    if (taken === null) return []; // wait for the garden to load so the chips don't reshuffle
+    const own = (analysis.nameIdeas ?? []).filter((n) => !taken.includes(n.toLowerCase()));
+    // Top up from the stock list so there are always a few to choose from.
+    const stock = shuffled(FALLBACK_NAMES).filter((n) => !taken.includes(n.toLowerCase()) && !own.includes(n));
+    return shuffled(own).concat(own.length >= 4 ? [] : stock).slice(0, 6);
+  }, [analysis.nameIdeas, taken]);
   const [location, setLocation] = useState(LOCATIONS[0]!);
   const [drainage, setDrainage] = useState<PlantRecord['drainage']>('unsure');
   const [saving, setSaving] = useState(false);
@@ -50,6 +74,8 @@ export function NameScreen({ navigation, route }: NativeStackScreenProps<RootSta
               <TextInput
                 value={name}
                 onChangeText={setName}
+                placeholder="Give it a name"
+                placeholderTextColor="#7A7F74"
                 accessibilityLabel="Plant name"
                 maxLength={32}
                 style={styles.input}
@@ -61,9 +87,9 @@ export function NameScreen({ navigation, route }: NativeStackScreenProps<RootSta
           </View>
 
           <View style={{ gap: 10 }}>
-            <Label>Suggestions</Label>
+            <Label>Ideas for this plant</Label>
             <View style={styles.wrap}>
-              {SUGGESTIONS.slice(0, 6).map((s) => (
+              {ideas.map((s) => (
                 <Chip key={s} title={s} selected={name === s} onPress={() => setName(s)} />
               ))}
             </View>
@@ -89,7 +115,7 @@ export function NameScreen({ navigation, route }: NativeStackScreenProps<RootSta
           </View>
         </ScrollView>
         <View style={styles.footer}>
-          <Button title={`Save ${name.trim() || 'plant'}`} onPress={save} disabled={!name.trim() || saving} />
+          <Button title={name.trim() ? `Save ${name.trim()}` : 'Give it a name first'} onPress={save} disabled={!name.trim() || saving} />
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>

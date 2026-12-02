@@ -50,6 +50,7 @@ Respond with ONLY a JSON object, no markdown and no commentary, in exactly this 
     "plan": [ { "when": "today" | "this_week" | "ongoing", "title": "imperative, 2 to 6 words", "detail": "one or two sentences with exact how-to" } ],   (at most 8)
     "avoid": [ "string" ]
   },
+  "nameIdeas": [ "string" ],   (5 or 6 short, friendly names the owner could give this particular plant: a mix of cute, classic and funny, inspired by how it looks or behaves, such as its leaves, shape, colour or habits. One or two words each, 14 characters at most. Never the plant's own common name. Different ideas every time.)
   "alternatives": [ { "commonName": "string", "scientificName": "string" } ]   (always the 2 next most likely plants it could be instead, even if you are very sure, in case your first answer is wrong)
 }`;
 
@@ -110,6 +111,17 @@ function normalize(raw) {
       avoid: list(h.avoid, 5).map((a) => str(a, 300)).filter(Boolean),
     },
   };
+
+  const seen = new Set([out.plant.commonName.toLowerCase()]);
+  out.nameIdeas = list(raw.nameIdeas, 10)
+    .map((n) => str(n, 24))
+    .filter((n) => {
+      const key = n.toLowerCase();
+      if (!n || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 6);
 
   const main = out.plant.scientificName.toLowerCase();
   out.alternatives = list(raw.alternatives, 3)
