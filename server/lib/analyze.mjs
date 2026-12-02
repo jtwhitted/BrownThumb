@@ -210,17 +210,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Vercel stops a function after 60 seconds, so give up a little earlier and say why.
 const DEADLINE_MS = Number(process.env.GEMINI_DEADLINE_MS ?? 52_000);
 
-// Newer Gemini models "think" before answering, which can take a minute. Plant identification
-// doesn't need that, so ask for little or none. Which setting a model accepts differs by model,
-// so try them in order and remember the first that works.
+// Newer Gemini models "think" before answering, which can be slow. Plant identification doesn't
+// need much, so ask for little. Which setting a model accepts differs, so try them in order and
+// remember (per model) the first that works.
 const THINKING_VARIANTS = [{ thinkingBudget: 0 }, { thinkingLevel: 'low' }, null];
-let thinkingIndex = 0;
+const thinkingIndexByModel = new Map();
 
 /** Timing and token details of the most recent successful call, for logs and the self-test. */
-export const lastRun = { ms: 0, usage: null, variant: null, finishReason: null };
+export const lastRun = { ms: 0, usage: null, variant: null, finishReason: null, model: null };
 
-/** One request to Gemini. Retries briefly on overload or network trouble, which are usually temporary. */
-async function callGemini(parts, system, startedAt = Date.now()) {
+/** One request to a given model. Retries once on overload or network trouble. */
+async function callGemini(model, parts, system, startedAt = Date.now()) {
   if (!API_KEY) throw new UpstreamError('key', 0, 'GEMINI_API_KEY is not set on the server');
   const makeBody = (thinking) =>
     JSON.stringify({
@@ -236,36 +236,37 @@ async function callGemini(parts, system, startedAt = Date.now()) {
   const seconds = () => Math.round((Date.now() - startedAt) / 1000);
 
   let res;
-  let retries = 0;
-  const delays = [700, 2000];
+  let retried = false;
   for (;;) {
     const remaining = DEADLINE_MS - (Date.now() - startedAt);
     if (remaining < 4000) throw new UpstreamError('failed', 0, `Gemini was too slow, so we gave up after ${seconds()} seconds`);
+    const ti = thinkingIndexByModel.get(model) ?? 0;
     try {
-      res = await fetch(`${BASE_URL}/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`, {
+      res = await fetch(`${BASE_URL}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': API_KEY },
-        body: makeBody(THINKING_VARIANTS[thinkingIndex]),
+        body: makeBody(THINKING_VARIANTS[ti]),
         signal: AbortSignal.timeout(remaining),
       });
     } catch (err) {
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw new UpstreamError('failed', 0, `Gemini took too long to answer (more than ${seconds()} seconds)`);
       }
-      if (retries < delays.length) {
-        await sleep(delays[retries++]);
+      if (!retried) {
+        retried = true;
+        await sleep(700);
         continue;
       }
       throw new UpstreamError('failed', 0, `Could not reach Gemini: ${err.message}`);
     }
     // This model doesn't accept that thinking setting: try the next one.
-    if (res.status === 400 && thinkingIndex < THINKING_VARIANTS.length - 1 && /think/i.test(await res.clone().text())) {
-      thinkingIndex++;
+    if (res.status === 400 && ti < THINKING_VARIANTS.length - 1 && /think/i.test(await res.clone().text())) {
+      thinkingIndexByModel.set(model, ti + 1);
       continue;
     }
-    if (res.status >= 500 && retries < delays.length) {
-      console.warn(`Gemini returned ${res.status}; retrying.`);
-      await sleep(delays[retries++]);
+    if (res.status >= 500 && !retried) {
+      retried = true;
+      await sleep(700);
       continue;
     }
     break;
@@ -285,10 +286,11 @@ async function callGemini(parts, system, startedAt = Date.now()) {
   Object.assign(lastRun, {
     ms: Date.now() - startedAt,
     usage: data.usageMetadata ?? null,
-    variant: JSON.stringify(THINKING_VARIANTS[thinkingIndex]),
+    variant: JSON.stringify(THINKING_VARIANTS[thinkingIndexByModel.get(model) ?? 0]),
     finishReason,
+    model,
   });
-  console.log(`Gemini answered in ${lastRun.ms}ms (thinking ${lastRun.variant}, finish ${finishReason}, usage ${JSON.stringify(lastRun.usage)})`);
+  console.log(`Gemini (${model}) answered in ${lastRun.ms}ms (thinking ${lastRun.variant}, finish ${finishReason}, usage ${JSON.stringify(lastRun.usage)})`);
 
   if (data.promptFeedback?.blockReason) {
     return { text: JSON.stringify({ isPlant: false, message: "That photo couldn't be analyzed. Please try a different one." }), finishReason };
@@ -301,14 +303,42 @@ async function callGemini(parts, system, startedAt = Date.now()) {
   return { text, finishReason };
 }
 
-export async function identify(imageBase64, mediaType, history, assume) {
-  const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
-  const parts = buildParts(imageBase64, mediaType, history, assume);
-  const startedAt = Date.now();
+// ---------- falling back to other models ----------
+
+/** Picks up to three other Flash models to try, preferring stable over preview and full over lite. */
+export function rankFallbacks(ids, primary) {
+  const unwanted = /(image|tts|audio|live|embed|thinking|exp|robotics|computer|native|aqa)/i;
+  return ids
+    .filter((id) => /^gemini-/.test(id) && /flash/.test(id) && !unwanted.test(id) && id !== primary && !/-latest$/.test(id))
+    .map((id) => ({ id, version: Number(id.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0), preview: /preview/.test(id), lite: /lite/.test(id) }))
+    .sort((a, b) => Number(a.preview) - Number(b.preview) || Number(a.lite) - Number(b.lite) || b.version - a.version)
+    .slice(0, 3)
+    .map((m) => m.id);
+}
+
+let fallbackCache = null; // { at, ids }
+async function fallbackModels() {
+  const fixed = (process.env.GEMINI_FALLBACK_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean);
+  if (fixed.length) return fixed.filter((m) => m !== MODEL);
+  if (fallbackCache && Date.now() - fallbackCache.at < 10 * 60_000) return fallbackCache.ids;
+  let ids = [];
+  try {
+    ids = rankFallbacks(await listUsableModels(), MODEL);
+  } catch (err) {
+    console.warn(`Could not list fallback models: ${err.message}`);
+  }
+  fallbackCache = { at: Date.now(), ids };
+  return ids;
+}
+
+// If the main model is overloaded, the model that worked last time goes first for a while.
+let recentGood = null; // { model, at }
+
+/** Reads one model's answer into the app's report shape. Retries once if the answer is unusable. */
+async function runOnModel(model, parts, system, startedAt, history, assume) {
   let lastError;
-  // One retry: a truncated or malformed answer is usually fixed by asking again.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { text, finishReason } = await callGemini(parts, system, startedAt);
+    const { text, finishReason } = await callGemini(model, parts, system, startedAt);
     try {
       const analysis = normalize(parseJson(text));
       if (!history) delete analysis.comparison;
@@ -323,10 +353,44 @@ export async function identify(imageBase64, mediaType, history, assume) {
       return analysis;
     } catch (err) {
       lastError = new Error(`${err.message} (finishReason: ${finishReason}; started with: ${text.slice(0, 120)})`);
-      console.warn(`Attempt ${attempt + 1}: could not use the model's answer: ${lastError.message}`);
+      console.warn(`${model}, attempt ${attempt + 1}: could not use the answer: ${lastError.message}`);
     }
   }
   throw new UpstreamError('failed', 200, `Gemini's answer could not be used: ${lastError?.message}`);
+}
+
+export async function identify(imageBase64, mediaType, history, assume) {
+  const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
+  const parts = buildParts(imageBase64, mediaType, history, assume);
+  const startedAt = Date.now();
+
+  const queue = [];
+  if (recentGood && recentGood.model !== MODEL && Date.now() - recentGood.at < 10 * 60_000) queue.push(recentGood.model);
+  queue.push(MODEL);
+
+  const failures = [];
+  let loadedFallbacks = false;
+  for (let i = 0; i < queue.length; i++) {
+    const model = queue[i];
+    try {
+      const analysis = await runOnModel(model, parts, system, startedAt, history, assume);
+      recentGood = { model, at: Date.now() };
+      return analysis;
+    } catch (err) {
+      if (!(err instanceof UpstreamError) || err.kind === 'key') throw err;
+      failures.push({ model, kind: err.kind, detail: err.detail });
+      console.warn(`${model} failed (${err.kind}): ${err.detail}`);
+      if (DEADLINE_MS - (Date.now() - startedAt) < 6000) break; // no time left to try another
+      // Another model has its own capacity and limits, so move on to the next one.
+      if (!loadedFallbacks && i === queue.length - 1) {
+        loadedFallbacks = true;
+        for (const m of await fallbackModels()) if (!queue.includes(m)) queue.push(m);
+      }
+    }
+  }
+  const allQuota = failures.length > 0 && failures.every((f) => f.kind === 'quota');
+  const summary = failures.map((f) => `${f.model}: ${f.detail.slice(0, 110)}`).join(' | ');
+  throw new UpstreamError(allQuota ? 'quota' : 'failed', 0, `Every model failed. ${summary}`);
 }
 
 export async function listUsableModels() {
@@ -391,21 +455,21 @@ export async function selfTest({ withImage = false } = {}) {
         test: 'photo',
         seconds: secs(),
         answered: analysis.isPlant ? 'a plant' : 'no plant (expected: the test image is a green square)',
+        modelUsed: lastRun.model,
         thinkingSetting: lastRun.variant,
         finishReason: lastRun.finishReason,
         tokens: lastRun.usage,
       };
     }
-    const { text } = await callGemini([{ text: 'Reply with the single word: ok' }], 'You are a connection test.');
+    const { text } = await callGemini(MODEL, [{ text: 'Reply with the single word: ok' }], 'You are a connection test.');
     return { ok: true, ...base, test: 'text', seconds: secs(), reply: text.slice(0, 40), thinkingSetting: lastRun.variant };
   } catch (err) {
     const out = { ok: false, ...base, seconds: secs(), problem: err instanceof UpstreamError ? err.kind : 'failed', detail: String(err.message).slice(0, 400) };
-    if (err instanceof UpstreamError && err.kind === 'model') {
-      try {
-        out.modelsYourKeyCanUse = await listUsableModels();
-      } catch {
-        // The list is a convenience; the main problem is already reported.
-      }
+    // The list of usable models makes the next step obvious, so always include it on a failure.
+    try {
+      out.modelsYourKeyCanUse = await listUsableModels();
+    } catch {
+      // The list is a convenience; the main problem is already reported.
     }
     return out;
   }
