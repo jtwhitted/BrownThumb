@@ -24,7 +24,7 @@ Every scan is stored on the device with its photograph, the full report, and whi
 2. Add an environment variable **`GEMINI_API_KEY`** (a free key from https://aistudio.google.com/apikey) for Production and Preview, then redeploy.
 3. Visit `https://<your-project>.vercel.app/api/health`. It should show `"hasKey":true`.
 4. Open `https://<your-project>.vercel.app` on your phone. On iPhone, open it in Safari, tap Share, then **Add to Home Screen**, so Safari keeps your plants.
-5. Optional: add `GEMINI_MODEL` (if Google renames the default model) and `APP_TOKEN` (then set the same value as `EXPO_PUBLIC_API_TOKEN` when building the app).
+5. Optional: add `GEMINI_MODELS` (to choose which models are tried first) and `APP_TOKEN` (then set the same value as `EXPO_PUBLIC_API_TOKEN` when building the app).
 
 ## Run it on your own computer instead
 
@@ -47,7 +47,7 @@ npx expo start         # press w for the web version, or scan the QR code with E
 
 - Photos are resized to 1280px wide before upload. Only the photo being analyzed leaves the device.
 - `EXPO_PUBLIC_*` values are bundled into the app, so `APP_TOKEN` is only a speed bump. Add real auth and rate limiting before any public release.
-- The model defaults to `gemini-flash-latest`. If Google renames or retires it, the server prints the model IDs your key can use at startup; put one in `GEMINI_MODEL` in `server/.env`.
+- Models are raced against each other. By default the server tries `gemini-3-flash-preview`, `gemini-3.1-flash-lite` and `gemini-3.1-flash-lite-preview` (measured fastest on a free key), then other models your key can use. Set `GEMINI_MODELS` (comma-separated, in order) to change that. Visit `/api/selftest?models=1` to time every model your key can use; availability on free keys changes often.
 - The web version keeps your plants in the browser's storage on that device. Safari may clear it for sites you haven't opened in about a week unless the site is added to the Home Screen.
 - `app/assets/icon.png` is still Expo's placeholder icon; replace it before sharing the app.
 - Gemini's free tier has daily request limits, and Google's terms for the free tier may allow it to use your data to improve its products. The app shows a friendly message when the daily limit is hit.

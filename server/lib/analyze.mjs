@@ -6,7 +6,13 @@ import { deflateSync } from 'node:zlib';
 const API_KEY = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY ?? '';
 // "gemini-flash-latest" follows Google's current Flash model. If Google retires or renames it,
 // set GEMINI_MODEL to an ID from the list this server prints at startup.
-const MODEL = process.env.GEMINI_MODEL ?? 'gemini-flash-latest';
+// Measured on a free key (see /api/selftest?models=1): these answered a photo in about a second,
+// while the newest Flash models and the "-latest" alias were slow or overloaded.
+const PREFERRED = (process.env.GEMINI_MODELS ?? 'gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview')
+  .split(',')
+  .map((m) => m.trim())
+  .filter(Boolean);
+const MODEL = process.env.GEMINI_MODEL ?? PREFERRED[0] ?? 'gemini-flash-latest';
 const BASE_URL = (process.env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 
 export const config = { model: MODEL, baseUrl: BASE_URL, hasKey: Boolean(API_KEY) };
@@ -271,8 +277,8 @@ async function callGemini(model, parts, system, startedAt = Date.now(), cancel) 
       }
       throw new UpstreamError('failed', 0, `Could not reach Gemini: ${err.message}`);
     }
-    // This model doesn't accept that thinking setting: try the next one.
-    if (res.status === 400 && ti < THINKING_VARIANTS.length - 1 && /think/i.test(await res.clone().text())) {
+    // A 400 here is usually this model not accepting the thinking setting: try the next one.
+    if (res.status === 400 && ti < THINKING_VARIANTS.length - 1 && !/api key/i.test(await res.clone().text())) {
       thinkingIndexByModel.set(model, ti + 1);
       continue;
     }
@@ -320,20 +326,21 @@ async function callGemini(model, parts, system, startedAt = Date.now(), cancel) 
 export function rankFallbacks(ids, primary) {
   const unwanted = /(image|tts|audio|live|embed|thinking|exp|omni|customtools|robotics|computer|native|aqa|-latest$)/i;
   const all = ids
-    .filter((id) => /^gemini-/.test(id) && /flash/.test(id) && !unwanted.test(id) && id !== primary)
+    .filter((id) => /^gemini-/.test(id) && /flash/.test(id) && !unwanted.test(id) && id !== primary && !PREFERRED.includes(id) && !isDead(id))
     .map((id) => ({ id, version: Number(id.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0), preview: /preview/.test(id), lite: /lite/.test(id) }));
   const stable = all.filter((m) => !m.preview);
-  const full = stable.filter((m) => !m.lite).sort((a, b) => a.version - b.version); // oldest stable first
-  const lite = stable.filter((m) => m.lite).sort((a, b) => b.version - a.version); // newest lite first
-  const previews = all.filter((m) => m.preview).sort((a, b) => Number(a.lite) - Number(b.lite) || b.version - a.version);
-
+  const lite = stable.filter((m) => m.lite).sort((x, y) => y.version - x.version); // newest lite first
+  const full = stable.filter((m) => !m.lite).sort((x, y) => x.version - y.version); // older full first: less crowded
+  const previews = all.filter((m) => m.preview).sort((x, y) => Number(x.lite) - Number(y.lite) || y.version - x.version);
   const picks = [];
   const add = (m) => m && !picks.includes(m.id) && picks.push(m.id);
-  add(full[0]); // e.g. gemini-2.5-flash: older and less crowded than the newest
-  add(lite[0]); // e.g. gemini-3.5-flash-lite: small and quick
-  add(lite[1] ?? full[1]);
+  add(lite[0]);
+  add(full[0]);
   add(previews[0]);
-  return picks.slice(0, 3);
+  add(lite[1]);
+  // The "-latest" alias is the slowest option measured, so it only goes last.
+  if (ids.includes('gemini-flash-latest') && !isDead('gemini-flash-latest') && primary !== 'gemini-flash-latest') picks.push('gemini-flash-latest');
+  return picks.slice(0, 4);
 }
 
 let fallbackCache = null; // { at, ids }
@@ -353,6 +360,8 @@ async function fallbackModels() {
 
 // If the main model is overloaded, the model that worked last time goes first for a while.
 let recentGood = null; // { model, at }
+const deadModels = new Map(); // models that answered 404, so we stop asking for a while
+const isDead = (m) => Date.now() - (deadModels.get(m) ?? 0) < 60 * 60_000;
 
 /** Reads one model's answer into the app's report shape. Retries once if the answer is unusable. */
 async function runOnModel(model, parts, system, startedAt, history, assume, cancel) {
@@ -394,8 +403,9 @@ export async function identify(imageBase64, mediaType, history, assume) {
   const startedAt = Date.now();
 
   const models = [];
-  if (recentGood && recentGood.model !== MODEL && Date.now() - recentGood.at < 10 * 60_000) models.push(recentGood.model);
-  models.push(MODEL);
+  if (recentGood && Date.now() - recentGood.at < 10 * 60_000 && !isDead(recentGood.model)) models.push(recentGood.model);
+  for (const m of [MODEL, ...PREFERRED]) if (!models.includes(m) && !isDead(m)) models.push(m);
+  if (models.length === 0) models.push(MODEL);
 
   return new Promise((resolve, reject) => {
     const failures = [];
@@ -462,6 +472,7 @@ export async function identify(imageBase64, mediaType, history, assume) {
           cancels.delete(cancel);
           if (!(err instanceof UpstreamError) || err.kind === 'key') return finish(() => reject(err));
           failures.push({ model, kind: err.kind, detail: err.detail });
+          if (err.kind === 'model') deadModels.set(model, Date.now());
           console.warn(`${model} failed (${err.kind}): ${err.detail}`);
           launch(); // start the next model straight away instead of waiting for the timer
           schedule();
@@ -473,7 +484,7 @@ export async function identify(imageBase64, mediaType, history, assume) {
     launch();
     // Look up the other usable models while the first request is already under way.
     fallbackModels().then((ids) => {
-      for (const m of ids) if (!models.includes(m)) models.push(m);
+      for (const m of ids) if (!models.includes(m) && !isDead(m)) models.push(m);
       fallbacksReady = true;
       if (running === 0) launch();
       else schedule();
