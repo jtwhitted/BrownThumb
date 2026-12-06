@@ -231,8 +231,8 @@ const thinkingIndexByModel = new Map();
 /** Timing and token details of the most recent successful call, for logs and the self-test. */
 export const lastRun = { ms: 0, usage: null, variant: null, finishReason: null, model: null };
 
-/** One request to a given model. Retries once on overload or network trouble. */
-async function callGemini(model, parts, system, startedAt = Date.now()) {
+/** One request to a given model. Retries once on a network error; overload is handled by trying other models. */
+async function callGemini(model, parts, system, startedAt = Date.now(), cancel) {
   if (!API_KEY) throw new UpstreamError('key', 0, 'GEMINI_API_KEY is not set on the server');
   const makeBody = (thinking) =>
     JSON.stringify({
@@ -258,7 +258,7 @@ async function callGemini(model, parts, system, startedAt = Date.now()) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': API_KEY },
         body: makeBody(THINKING_VARIANTS[ti]),
-        signal: AbortSignal.timeout(remaining),
+        signal: cancel ? AbortSignal.any([cancel, AbortSignal.timeout(remaining)]) : AbortSignal.timeout(remaining),
       });
     } catch (err) {
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
@@ -276,12 +276,7 @@ async function callGemini(model, parts, system, startedAt = Date.now()) {
       thinkingIndexByModel.set(model, ti + 1);
       continue;
     }
-    if (res.status >= 500 && !retried) {
-      retried = true;
-      await sleep(700);
-      continue;
-    }
-    break;
+    break; // a 5xx is not retried here: another model is started instead (see identify)
   }
 
   if (!res.ok) {
@@ -347,10 +342,10 @@ async function fallbackModels() {
 let recentGood = null; // { model, at }
 
 /** Reads one model's answer into the app's report shape. Retries once if the answer is unusable. */
-async function runOnModel(model, parts, system, startedAt, history, assume) {
+async function runOnModel(model, parts, system, startedAt, history, assume, cancel) {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { text, finishReason } = await callGemini(model, parts, system, startedAt);
+    const { text, finishReason } = await callGemini(model, parts, system, startedAt, cancel);
     try {
       const analysis = normalize(parseJson(text));
       if (!history) delete analysis.comparison;
@@ -371,38 +366,106 @@ async function runOnModel(model, parts, system, startedAt, history, assume) {
   throw new UpstreamError('failed', 200, `Gemini's answer could not be used: ${lastError?.message}`);
 }
 
+// How long to wait for one model before also starting the next. A good answer takes about 5 seconds.
+const STAGGER_MS = Number(process.env.GEMINI_STAGGER_MS ?? 5000);
+
+/**
+ * Identifies a plant, racing models against each other. The main model goes first; if it hasn't
+ * answered after a few seconds (or fails sooner), the next model is started too, and so on. The
+ * first good answer wins and the rest are cancelled. Models have separate capacity and limits, so
+ * one being overloaded or hanging doesn't hold everything up.
+ */
 export async function identify(imageBase64, mediaType, history, assume) {
   const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
   const parts = buildParts(imageBase64, mediaType, history, assume);
   const startedAt = Date.now();
 
-  const queue = [];
-  if (recentGood && recentGood.model !== MODEL && Date.now() - recentGood.at < 10 * 60_000) queue.push(recentGood.model);
-  queue.push(MODEL);
+  const models = [];
+  if (recentGood && recentGood.model !== MODEL && Date.now() - recentGood.at < 10 * 60_000) models.push(recentGood.model);
+  models.push(MODEL);
 
-  const failures = [];
-  let loadedFallbacks = false;
-  for (let i = 0; i < queue.length; i++) {
-    const model = queue[i];
-    try {
-      const analysis = await runOnModel(model, parts, system, startedAt, history, assume);
-      recentGood = { model, at: Date.now() };
-      return analysis;
-    } catch (err) {
-      if (!(err instanceof UpstreamError) || err.kind === 'key') throw err;
-      failures.push({ model, kind: err.kind, detail: err.detail });
-      console.warn(`${model} failed (${err.kind}): ${err.detail}`);
-      if (DEADLINE_MS - (Date.now() - startedAt) < 6000) break; // no time left to try another
-      // Another model has its own capacity and limits, so move on to the next one.
-      if (!loadedFallbacks && i === queue.length - 1) {
-        loadedFallbacks = true;
-        for (const m of await fallbackModels()) if (!queue.includes(m)) queue.push(m);
+  return new Promise((resolve, reject) => {
+    const failures = [];
+    const cancels = new Set();
+    let launched = 0;
+    let running = 0;
+    let done = false;
+    let fallbacksReady = false;
+    let secondRound = false;
+    let stagger = null;
+
+    const finish = (settle) => {
+      if (done) return;
+      done = true;
+      clearTimeout(stagger);
+      clearTimeout(master);
+      for (const c of cancels) c.abort();
+      settle();
+    };
+
+    const failure = () => {
+      const allQuota = failures.length > 0 && failures.every((f) => f.kind === 'quota');
+      const summary = failures.map((f) => `${f.model}: ${f.detail.slice(0, 110)}`).join(' | ') || 'no model answered in time';
+      return new UpstreamError(allQuota ? 'quota' : 'failed', 0, `Every model failed. ${summary}`);
+    };
+
+    const master = setTimeout(() => {
+      const waiting = models.slice(0, launched).filter((m) => !failures.some((f) => f.model === m));
+      failures.push({ model: waiting.join(' + ') || 'none started', kind: 'failed', detail: `no answer within ${Math.round(DEADLINE_MS / 1000)} seconds` });
+      finish(() => reject(failure()));
+    }, DEADLINE_MS);
+
+    const schedule = () => {
+      clearTimeout(stagger);
+      if (!done && (launched < models.length || !fallbacksReady)) stagger = setTimeout(launch, STAGGER_MS);
+    };
+
+    const nothingLeft = () => {
+      if (done || running > 0 || launched < models.length || !fallbacksReady) return;
+      // Everything failed quickly. Try each once more if there is time, since overload comes and goes.
+      if (!secondRound && DEADLINE_MS - (Date.now() - startedAt) > 12_000) {
+        secondRound = true;
+        models.push(...models.slice(0, 3));
+        stagger = setTimeout(launch, 1500);
+        return;
       }
+      finish(() => reject(failure()));
+    };
+
+    function launch() {
+      if (done || launched >= models.length) return nothingLeft();
+      const model = models[launched++];
+      const cancel = new AbortController();
+      cancels.add(cancel);
+      running++;
+      runOnModel(model, parts, system, startedAt, history, assume, cancel.signal).then(
+        (analysis) => {
+          recentGood = { model, at: Date.now() };
+          finish(() => resolve(analysis));
+        },
+        (err) => {
+          if (done) return; // a cancelled loser
+          running--;
+          cancels.delete(cancel);
+          if (!(err instanceof UpstreamError) || err.kind === 'key') return finish(() => reject(err));
+          failures.push({ model, kind: err.kind, detail: err.detail });
+          console.warn(`${model} failed (${err.kind}): ${err.detail}`);
+          launch(); // start the next model straight away instead of waiting for the timer
+          schedule();
+        },
+      );
+      schedule();
     }
-  }
-  const allQuota = failures.length > 0 && failures.every((f) => f.kind === 'quota');
-  const summary = failures.map((f) => `${f.model}: ${f.detail.slice(0, 110)}`).join(' | ');
-  throw new UpstreamError(allQuota ? 'quota' : 'failed', 0, `Every model failed. ${summary}`);
+
+    launch();
+    // Look up the other usable models while the first request is already under way.
+    fallbackModels().then((ids) => {
+      for (const m of ids) if (!models.includes(m)) models.push(m);
+      fallbacksReady = true;
+      if (running === 0) launch();
+      else schedule();
+    });
+  });
 }
 
 export async function listUsableModels() {
