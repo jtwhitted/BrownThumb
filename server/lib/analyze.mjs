@@ -312,15 +312,28 @@ async function callGemini(model, parts, system, startedAt = Date.now(), cancel) 
 
 // ---------- falling back to other models ----------
 
-/** Picks up to three other Flash models to try, preferring stable over preview and full over lite. */
+/**
+ * Picks up to three other Flash models to race against the main one. The newest models are where
+ * everyone's traffic goes, so they are the ones most likely to be overloaded. Prefer older stable
+ * models and lite models, which are separate pools of capacity.
+ */
 export function rankFallbacks(ids, primary) {
-  const unwanted = /(image|tts|audio|live|embed|thinking|exp|robotics|computer|native|aqa)/i;
-  return ids
-    .filter((id) => /^gemini-/.test(id) && /flash/.test(id) && !unwanted.test(id) && id !== primary && !/-latest$/.test(id))
-    .map((id) => ({ id, version: Number(id.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0), preview: /preview/.test(id), lite: /lite/.test(id) }))
-    .sort((a, b) => Number(a.preview) - Number(b.preview) || Number(a.lite) - Number(b.lite) || b.version - a.version)
-    .slice(0, 3)
-    .map((m) => m.id);
+  const unwanted = /(image|tts|audio|live|embed|thinking|exp|omni|customtools|robotics|computer|native|aqa|-latest$)/i;
+  const all = ids
+    .filter((id) => /^gemini-/.test(id) && /flash/.test(id) && !unwanted.test(id) && id !== primary)
+    .map((id) => ({ id, version: Number(id.match(/gemini-(\d+(?:\.\d+)?)/)?.[1] ?? 0), preview: /preview/.test(id), lite: /lite/.test(id) }));
+  const stable = all.filter((m) => !m.preview);
+  const full = stable.filter((m) => !m.lite).sort((a, b) => a.version - b.version); // oldest stable first
+  const lite = stable.filter((m) => m.lite).sort((a, b) => b.version - a.version); // newest lite first
+  const previews = all.filter((m) => m.preview).sort((a, b) => Number(a.lite) - Number(b.lite) || b.version - a.version);
+
+  const picks = [];
+  const add = (m) => m && !picks.includes(m.id) && picks.push(m.id);
+  add(full[0]); // e.g. gemini-2.5-flash: older and less crowded than the newest
+  add(lite[0]); // e.g. gemini-3.5-flash-lite: small and quick
+  add(lite[1] ?? full[1]);
+  add(previews[0]);
+  return picks.slice(0, 3);
 }
 
 let fallbackCache = null; // { at, ids }
@@ -367,7 +380,7 @@ async function runOnModel(model, parts, system, startedAt, history, assume, canc
 }
 
 // How long to wait for one model before also starting the next. A good answer takes about 5 seconds.
-const STAGGER_MS = Number(process.env.GEMINI_STAGGER_MS ?? 5000);
+const STAGGER_MS = Number(process.env.GEMINI_STAGGER_MS ?? 4000);
 
 /**
  * Identifies a plant, racing models against each other. The main model goes first; if it hasn't
@@ -510,6 +523,57 @@ function tinyPng(size = 96) {
     chunk('IDAT', deflateSync(raw)),
     chunk('IEND', Buffer.alloc(0)),
   ]).toString('base64');
+}
+
+/**
+ * Times a photo request on every usable Flash model at the same moment, so you can see which
+ * models answer quickly right now and which hang or are overloaded.
+ */
+export async function benchmarkModels() {
+  if (!API_KEY) return { ok: false, problem: 'GEMINI_API_KEY is not set on the server.' };
+  let ids = [];
+  try {
+    ids = await listUsableModels();
+  } catch (err) {
+    return { ok: false, problem: `Could not list models: ${err.message}` };
+  }
+  const skip = /(tts|image|live|embed|omni|customtools|robotics|computer|native|aqa)/i;
+  const models = [...new Set(ids.filter((id) => /flash/.test(id) && !skip.test(id)))].slice(0, 12);
+  const parts = buildParts(tinyPng(), 'image/png', null, null);
+  const system = SYSTEM + OUTPUT_SPEC;
+  const LIMIT_MS = Number(process.env.GEMINI_BENCH_LIMIT_MS ?? 42_000);
+
+  const results = await Promise.all(
+    models.map(async (model) => {
+      const t0 = Date.now();
+      const startedAt = Date.now() - (DEADLINE_MS - LIMIT_MS); // leaves each model LIMIT_MS to answer
+      try {
+        const { text } = await callGemini(model, parts, system, startedAt);
+        let usable = true;
+        try {
+          normalize(parseJson(text));
+        } catch {
+          usable = false;
+        }
+        return { model, result: usable ? 'answered' : 'answered, but the reply was unusable', seconds: Math.round((Date.now() - t0) / 100) / 10 };
+      } catch (err) {
+        const silent = /too long|too slow/.test(String(err.detail ?? err.message));
+        return {
+          model,
+          result: silent ? 'no answer' : err instanceof UpstreamError ? err.kind : 'failed',
+          seconds: Math.round((Date.now() - t0) / 100) / 10,
+          detail: silent ? `no answer within ${Math.round(LIMIT_MS / 1000)} seconds` : String(err.detail ?? err.message).slice(0, 120),
+        };
+      }
+    }),
+  );
+  results.sort((a, b) => Number(b.result === 'answered') - Number(a.result === 'answered') || a.seconds - b.seconds);
+  return {
+    ok: results.some((r) => r.result === 'answered'),
+    note: 'Each model was asked the same photo question at the same moment. Fastest answers first.',
+    mainModel: MODEL,
+    results,
+  };
 }
 
 /**
