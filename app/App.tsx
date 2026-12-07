@@ -1,5 +1,5 @@
-import React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import React, { useState } from 'react';
+import { View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { NavigationContainer, DefaultTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -15,6 +15,7 @@ import { ResultScreen } from './src/screens/Result';
 import { NameScreen } from './src/screens/Name';
 import { PlantScreen } from './src/screens/Plant';
 import { HistoryScreen } from './src/screens/History';
+import { Splash } from './src/components/Splash';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -33,28 +34,26 @@ const header = {
 
 export default function App() {
   const [loaded] = useFonts({ CormorantGaramond_600SemiBold, CormorantGaramond_500Medium_Italic, Lora_400Regular, Lora_600SemiBold });
-
-  if (!loaded) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.ground, justifyContent: 'center' }}>
-        <ActivityIndicator color={colors.forest} />
-      </View>
-    );
-  }
+  const [splashDone, setSplashDone] = useState(false);
 
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
-      <NavigationContainer theme={navTheme}>
-        <Stack.Navigator screenOptions={header}>
-          <Stack.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
-          <Stack.Screen name="Scan" component={ScanScreen} options={{ headerShown: false, animation: 'fade' }} />
-          <Stack.Screen name="Result" component={ResultScreen} options={{ title: '' }} />
-          <Stack.Screen name="Name" component={NameScreen} options={{ title: 'New to your garden' }} />
-          <Stack.Screen name="Plant" component={PlantScreen} options={{ title: '' }} />
-          <Stack.Screen name="History" component={HistoryScreen} options={{ title: '' }} />
-        </Stack.Navigator>
-      </NavigationContainer>
+      <View style={{ flex: 1, backgroundColor: colors.ground }}>
+        {loaded ? (
+          <NavigationContainer theme={navTheme}>
+            <Stack.Navigator screenOptions={header}>
+              <Stack.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
+              <Stack.Screen name="Scan" component={ScanScreen} options={{ headerShown: false, animation: 'fade' }} />
+              <Stack.Screen name="Result" component={ResultScreen} options={{ title: '' }} />
+              <Stack.Screen name="Name" component={NameScreen} options={{ title: 'New to your garden' }} />
+              <Stack.Screen name="Plant" component={PlantScreen} options={{ title: '' }} />
+              <Stack.Screen name="History" component={HistoryScreen} options={{ title: '' }} />
+            </Stack.Navigator>
+          </NavigationContainer>
+        ) : null}
+        {splashDone ? null : <Splash ready={loaded} onDone={() => setSplashDone(true)} />}
+      </View>
     </SafeAreaProvider>
   );
 }
