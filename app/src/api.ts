@@ -52,3 +52,26 @@ export async function identifyPlant(
   }
   return (await res.json()) as Analysis;
 }
+
+/**
+ * Asks the server for fresh, plant-specific name ideas. Names are a nicety, so any problem simply
+ * returns an empty list and the screen falls back to a stock list.
+ */
+export async function suggestNames(commonName: string, scientificName: string, avoid: string[]): Promise<string[]> {
+  try {
+    const res = await fetch(`${API_URL}/api/names`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
+      },
+      body: JSON.stringify({ commonName, scientificName, avoid }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as { names?: unknown };
+    return Array.isArray(body.names) ? body.names.filter((n): n is string => typeof n === 'string') : [];
+  } catch {
+    return [];
+  }
+}

@@ -1,15 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { suggestNames } from '../api';
 import { createPlantWithScan, listPlants } from '../db';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
 import type { PlantRecord } from '../types';
 import { Button, Chip, Label, Plate } from '../components/ui';
 
-// Used only when the model sends no ideas of its own.
-const FALLBACK_NAMES = ['Monty', 'Hortense', 'Delilah', 'Fernando', 'Mona', 'Percy', 'Clementine', 'Gus', 'Olive', 'Winston'];
+// Only used if the name service can't be reached, so there is always something to pick.
+const FALLBACK_NAMES = ['Sir Leafs-a-Lot', 'Photosynthia', 'Chlorophyllis', 'Rooty Tooty', 'Petal Pusher', 'Mossy Bottom', 'Stemma', 'Leaf Erikson', 'Dr. Greenthumb', 'Bud Light-year'];
 
 function shuffled<T>(items: T[]): T[] {
   const a = [...items];
@@ -29,20 +30,31 @@ const DRAINAGE: { key: PlantRecord['drainage']; label: string }[] = [
 export function NameScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Name'>) {
   const { analysis, photoUri } = route.params;
   const [name, setName] = useState('');
-  const [taken, setTaken] = useState<string[] | null>(null);
+  const [taken, setTaken] = useState<string[]>([]);
+  const [ideas, setIdeas] = useState<string[]>([]);
+  const [loadingIdeas, setLoadingIdeas] = useState(true);
+  const shown = useRef<string[]>([]); // every idea shown so far, so "different ideas" never repeats
 
-  // Don't suggest a name that another plant in the garden already has.
+  async function loadIdeas(takenNames: string[]) {
+    setLoadingIdeas(true);
+    const plant = analysis.plant;
+    const fresh = plant ? await suggestNames(plant.commonName, plant.scientificName, [...takenNames, ...shown.current]) : [];
+    const avoid = [...takenNames, ...shown.current].map((n) => n.toLowerCase());
+    const usable = fresh.length > 0 ? fresh : shuffled(FALLBACK_NAMES).filter((n) => !avoid.includes(n.toLowerCase())).slice(0, 6);
+    shown.current.push(...usable);
+    setIdeas(usable);
+    setLoadingIdeas(false);
+  }
+
+  // Look at the garden first so a name already in use is never suggested.
   useEffect(() => {
-    listPlants().then((plants) => setTaken(plants.map((p) => p.name.toLowerCase())));
+    listPlants().then((plants) => {
+      const names = plants.map((p) => p.name);
+      setTaken(names);
+      loadIdeas(names);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const ideas = useMemo(() => {
-    if (taken === null) return []; // wait for the garden to load so the chips don't reshuffle
-    const own = (analysis.nameIdeas ?? []).filter((n) => !taken.includes(n.toLowerCase()));
-    // Top up from the stock list so there are always a few to choose from.
-    const stock = shuffled(FALLBACK_NAMES).filter((n) => !taken.includes(n.toLowerCase()) && !own.includes(n));
-    return shuffled(own).concat(own.length >= 4 ? [] : stock).slice(0, 6);
-  }, [analysis.nameIdeas, taken]);
   const [location, setLocation] = useState(LOCATIONS[0]!);
   const [drainage, setDrainage] = useState<PlantRecord['drainage']>('unsure');
   const [saving, setSaving] = useState(false);
@@ -87,12 +99,29 @@ export function NameScreen({ navigation, route }: NativeStackScreenProps<RootSta
           </View>
 
           <View style={{ gap: 10 }}>
-            <Label>Ideas for this plant</Label>
-            <View style={styles.wrap}>
-              {ideas.map((s) => (
-                <Chip key={s} title={s} selected={name === s} onPress={() => setName(s)} />
-              ))}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Label>Ideas for this plant</Label>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => loadIdeas(taken)}
+                disabled={loadingIdeas}
+                style={{ minHeight: 44, justifyContent: 'center', paddingLeft: 12, opacity: loadingIdeas ? 0.4 : 1 }}
+              >
+                <Text style={styles.link}>Different ideas</Text>
+              </Pressable>
             </View>
+            {loadingIdeas ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 96 }}>
+                <ActivityIndicator color={colors.forest} />
+                <Text style={styles.note}>Thinking up names…</Text>
+              </View>
+            ) : (
+              <View style={styles.wrap}>
+                {ideas.map((s) => (
+                  <Chip key={s} title={s} selected={name === s} onPress={() => setName(s)} />
+                ))}
+              </View>
+            )}
           </View>
 
           <View style={{ gap: 10 }}>
@@ -130,6 +159,7 @@ const styles = StyleSheet.create({
   input: { flex: 1, fontFamily: fonts.display, fontSize: 40, color: colors.ink, paddingVertical: 4 },
   sci: { fontFamily: fonts.displayItalic, fontSize: 15, color: colors.muted, maxWidth: 130, textAlign: 'right' },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  link: { fontFamily: fonts.displayItalic, fontSize: 16, color: colors.muted, textDecorationLine: 'underline' },
   note: { fontFamily: fonts.displayItalic, fontSize: 16, lineHeight: 22, color: colors.muted },
   footer: { paddingHorizontal: 28, paddingVertical: 12, borderTopWidth: 1, borderTopColor: colors.rule, backgroundColor: colors.ground },
 });

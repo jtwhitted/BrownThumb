@@ -52,8 +52,6 @@ export type Analysis = {
   comparison?: Comparison;
   /** Other likely plants, offered when the model is not sure. */
   alternatives?: { commonName: string; scientificName: string }[];
-  /** Names the model suggests for this particular plant. */
-  nameIdeas?: string[];
   /** True when the owner picked the plant rather than the model. */
   userCorrected?: boolean;
 };

@@ -56,7 +56,6 @@ Respond with ONLY a JSON object, no markdown and no commentary, in exactly this 
     "plan": [ { "when": "today" | "this_week" | "ongoing", "title": "imperative, 2 to 6 words", "detail": "one or two sentences with exact how-to" } ],   (at most 8)
     "avoid": [ "string" ]
   },
-  "nameIdeas": [ "string" ],   (5 or 6 short, friendly names the owner could give this particular plant: a mix of cute, classic and funny, inspired by how it looks or behaves, such as its leaves, shape, colour or habits. One or two words each, 14 characters at most. Never the plant's own common name. Different ideas every time.)
   "alternatives": [ { "commonName": "string", "scientificName": "string" } ]   (always the 2 next most likely plants it could be instead, even if you are very sure, in case your first answer is wrong)
 }`;
 
@@ -117,17 +116,6 @@ function normalize(raw) {
       avoid: list(h.avoid, 5).map((a) => str(a, 300)).filter(Boolean),
     },
   };
-
-  const seen = new Set([out.plant.commonName.toLowerCase()]);
-  out.nameIdeas = list(raw.nameIdeas, 10)
-    .map((n) => str(n, 24))
-    .filter((n) => {
-      const key = n.toLowerCase();
-      if (!n || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 6);
 
   const main = out.plant.scientificName.toLowerCase();
   out.alternatives = list(raw.alternatives, 3)
@@ -238,7 +226,7 @@ const thinkingIndexByModel = new Map();
 export const lastRun = { ms: 0, usage: null, variant: null, finishReason: null, model: null };
 
 /** One request to a given model. Retries once on a network error; overload is handled by trying other models. */
-async function callGemini(model, parts, system, startedAt = Date.now(), cancel) {
+async function callGemini(model, parts, system, startedAt = Date.now(), cancel, opts = {}) {
   if (!API_KEY) throw new UpstreamError('key', 0, 'GEMINI_API_KEY is not set on the server');
   const makeBody = (thinking) =>
     JSON.stringify({
@@ -246,8 +234,8 @@ async function callGemini(model, parts, system, startedAt = Date.now(), cancel) 
       contents: [{ role: 'user', parts }],
       generationConfig: {
         responseMimeType: 'application/json',
-        temperature: 0.4,
-        maxOutputTokens: 16384,
+        temperature: opts.temperature ?? 0.4,
+        maxOutputTokens: opts.maxOutputTokens ?? 16384,
         ...(thinking ? { thinkingConfig: thinking } : {}),
       },
     });
@@ -397,9 +385,7 @@ const STAGGER_MS = Number(process.env.GEMINI_STAGGER_MS ?? 4000);
  * first good answer wins and the rest are cancelled. Models have separate capacity and limits, so
  * one being overloaded or hanging doesn't hold everything up.
  */
-export async function identify(imageBase64, mediaType, history, assume) {
-  const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
-  const parts = buildParts(imageBase64, mediaType, history, assume);
+async function raceModels(run) {
   const startedAt = Date.now();
 
   const models = [];
@@ -461,7 +447,7 @@ export async function identify(imageBase64, mediaType, history, assume) {
       const cancel = new AbortController();
       cancels.add(cancel);
       running++;
-      runOnModel(model, parts, system, startedAt, history, assume, cancel.signal).then(
+      run(model, cancel.signal, startedAt).then(
         (analysis) => {
           recentGood = { model, at: Date.now() };
           finish(() => resolve(analysis));
@@ -489,6 +475,86 @@ export async function identify(imageBase64, mediaType, history, assume) {
       if (running === 0) launch();
       else schedule();
     });
+  });
+}
+
+export async function identify(imageBase64, mediaType, history, assume) {
+  const system = SYSTEM + OUTPUT_SPEC + (history ? HISTORY_RULES : '');
+  const parts = buildParts(imageBase64, mediaType, history, assume);
+  return raceModels((model, cancel, startedAt) => runOnModel(model, parts, system, startedAt, history, assume, cancel));
+}
+
+// ---------- plant names ----------
+
+const NAME_THEMES = [
+  'classic novels', 'old Hollywood', 'jazz greats', 'Greek myths', 'cooking and food', 'pirates and sailors',
+  'Shakespeare', 'cartoon characters', 'astronomy', 'famous explorers', 'rock and roll', 'Victorian butlers and duchesses',
+  'detective stories', 'fairy tales', 'the weather', 'board games', 'opera', 'cowboys and the Wild West',
+  'ancient Rome', 'sitcom characters', 'superheroes', 'baking', 'cocktails', 'the circus',
+];
+
+// Names the model reaches for every time. They are not banned in spirit, just overused.
+const OVERUSED = new Set(['monty', 'fernando', 'gus', 'audrey', 'audrey ii', 'fernie', 'basil', 'spike', 'fern', 'leafy', 'green',
+  'greenie', 'planty', 'groot', 'plant', 'hortense', 'delilah', 'percy', 'clementine', 'mona', 'olive', 'winston', 'bob', 'stan']);
+
+function shuffle(items) {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/** Keeps good-looking names only: short, unique, not already used, not an overused cliche. */
+export function cleanNames(raw, avoid = []) {
+  const taken = new Set(avoid.map((n) => String(n).trim().toLowerCase()));
+  const seen = new Set();
+  return list(Array.isArray(raw) ? raw : raw?.names, 20)
+    .map((n) => (typeof n === 'string' ? n.replace(/["“”]/g, '').replace(/\s+/g, ' ').trim() : ''))
+    .filter((n) => {
+      const key = n.toLowerCase();
+      if (!n || n.length > 20 || n.split(' ').length > 3) return false;
+      if (taken.has(key) || OVERUSED.has(key) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 8);
+}
+
+/** Thinks up fresh, plant-specific names. A separate, hotter request from the identification. */
+export async function suggestNames({ commonName, scientificName, avoid = [] }) {
+  const themes = shuffle(NAME_THEMES).slice(0, 3);
+  const system = 'You name houseplants for a charming gardening app. Be witty, warm and specific. Never generic.';
+  const text = `Plant: ${commonName}${scientificName ? ` (${scientificName})` : ''}.
+
+Suggest 8 names its owner could give it. Make them a mix:
+- 2 clever puns or wordplay on this plant's name, shape, habits or look.
+- 2 human names with real character that suit how this plant looks or behaves.
+- 2 inspired by these themes: ${themes.join(', ')}.
+- 2 delightfully silly.
+
+Rules:
+- One to three words each, 18 characters at most.
+- Every name must start with a different letter.
+- Never use these, and avoid anything close to them: ${[...avoid.slice(0, 40), ...OVERUSED].join(', ')}.
+- Each name must be different in style from the others, with no repeated patterns.
+- Do not use the plant's own common name on its own.
+
+Example for a cactus, only to show the tone (do not reuse these): "Prickles McGee", "Sir Pokesalot", "Ouch Ouch Oscar".
+
+Return only JSON: {"names": ["...", "..."]}`;
+
+  return raceModels(async (model, cancel, startedAt) => {
+    const { text: answer } = await callGemini(model, [{ text }], system, startedAt, cancel, { temperature: 1.0, maxOutputTokens: 4096 });
+    let names;
+    try {
+      names = cleanNames(parseJson(answer), avoid);
+    } catch (err) {
+      throw new UpstreamError('failed', 200, `Name ideas could not be read: ${err.message}`);
+    }
+    if (names.length < 4) throw new UpstreamError('failed', 200, `Only ${names.length} usable names came back`);
+    return names;
   });
 }
 

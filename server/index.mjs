@@ -1,7 +1,7 @@
 // Local server for development: `npm start`. On Vercel, the functions in api/ are used instead.
 import http from 'node:http';
 import { config, listUsableModels } from './lib/analyze.mjs';
-import { handleIdentify } from './lib/handler.mjs';
+import { handleIdentify, handleNames } from './lib/handler.mjs';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const MAX_BODY_BYTES = 12 * 1024 * 1024;
@@ -39,7 +39,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (req.url === '/health' || req.url === '/api/health')) {
       return send(res, 200, { ok: true, model: config.model });
     }
-    if (req.method !== 'POST' || (req.url !== '/identify' && req.url !== '/api/identify')) {
+    const route = req.url === '/identify' || req.url === '/api/identify' ? 'identify' : req.url === '/api/names' ? 'names' : null;
+    if (req.method !== 'POST' || !route) {
       return send(res, 404, { error: 'not found' });
     }
     let body;
@@ -48,7 +49,8 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       return send(res, e?.status === 413 ? 413 : 400, { error: e?.status === 413 ? 'too large' : 'invalid json' });
     }
-    const { status, json } = await handleIdentify({ authorization: req.headers.authorization, body });
+    const handle = route === 'names' ? handleNames : handleIdentify;
+    const { status, json } = await handle({ authorization: req.headers.authorization, body });
     return send(res, status, json);
   } catch (err) {
     console.error(err);
