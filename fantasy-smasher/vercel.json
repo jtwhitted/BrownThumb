@@ -1,0 +1,11 @@
+{
+  "installCommand": "cd app && npm install",
+  "buildCommand": "cd app && npx expo export --platform web",
+  "outputDirectory": "app/dist",
+  "functions": {
+    "api/*.mjs": { "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}

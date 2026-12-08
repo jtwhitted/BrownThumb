@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Fantasy Smasher",
+    "slug": "fantasy-smasher",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0C1424",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0C1424"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.fantasysmasher.app"
+    },
+    "android": {
+      "package": "com.fantasysmasher.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0C1424",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}

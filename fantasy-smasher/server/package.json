@@ -1,0 +1,11 @@
+{
+  "name": "fantasy-smasher-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node index.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "live-check": "node scripts/live-check.mjs"
+  },
+  "engines": { "node": ">=22" }
+}
