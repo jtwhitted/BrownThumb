@@ -6,6 +6,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { listPlants, type PlantSummary } from '../db';
 import type { RootStackParamList } from '../navigation';
 import { colors, fonts } from '../theme';
+import { InstallLink } from '../components/InstallLink';
 import { Button, Label, Plate, Tag } from '../components/ui';
 
 const STATUS = {
@@ -32,6 +33,7 @@ export function HomeScreen({ navigation }: NativeStackScreenProps<RootStackParam
       <View style={styles.header}>
         <Label>{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</Label>
         <Text style={styles.title}>My Garden</Text>
+        <InstallLink />
       </View>
 
       {plants === null ? (
